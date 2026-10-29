@@ -99,7 +99,7 @@ def main():
     # lm-eval results.json carries no checkpoint provenance, which made the 2026-09-17
     # stale-checkpoint audit unprovable for old evals. Record what THIS eval scores,
     # before scoring, so verify_eval_integrity can hard-verify every future datapoint.
-    from rigging.filesystem import filesystem as marin_filesystem  # noqa: PLC0415
+    from rigging.filesystem.factory import filesystem as marin_filesystem  # noqa: PLC0415
 
     provenance = {
         "checkpoint": checkpoint,
@@ -121,7 +121,7 @@ def main():
     except Exception:
         import traceback  # noqa: PLC0415
 
-        from rigging.filesystem import filesystem as marin_filesystem  # noqa: PLC0415
+        from rigging.filesystem.factory import filesystem as marin_filesystem  # noqa: PLC0415
 
         err = f"HF env: {hf_env}\n\n{traceback.format_exc()}"
         try:

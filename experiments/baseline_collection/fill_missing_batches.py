@@ -72,7 +72,7 @@ def main() -> None:
     output_subdir = f"documents/baseline_llm_extraction/{pipeline.pipeline_id}"
     registry_prefix = _registry_prefix_for(output_subdir)
 
-    from rigging.filesystem import marin_prefix
+    from rigging.filesystem.cluster_config import marin_prefix
 
     output_dir = f"{marin_prefix()}/{output_subdir}"
     model_name = args.model or f"{marin_prefix()}/checkpoints/qwen3-8b-rephraser-sft-v4-193d7b/hf/step-1318"

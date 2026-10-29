@@ -6,7 +6,7 @@ import random
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from marin.processing.classification.deduplication import cluster_verify
+from marin.processing.classification.deduplication import verify_fuzzy_dups
 
 from experiments.baseline_collection.verified_dedup import C075_PARAMS
 from experiments.fast_curation.rdedup import stages
@@ -36,11 +36,11 @@ def _clusters(rng: random.Random) -> list[dict]:
 
 
 @pytest.mark.parametrize("cap", [256 * 1024 * 1024, 2500])
-def test_solve_matches_cluster_verify(tmp_path, monkeypatch, cap):
+def test_solve_matches_as_run_cluster_verify(tmp_path, monkeypatch, cap):
     # A small cap drives the byte-bounded batches and mid-cluster flushes through both solvers.
-    monkeypatch.setattr(cluster_verify, "MAXIMUM_CLUSTER_CHARS", cap)
+    monkeypatch.setattr(verify_fuzzy_dups, "MAXIMUM_CLUSTER_CHARS", cap)
     monkeypatch.setattr(stages, "SOLVE_MAX_CLUSTER_CHARS", cap)
-    monkeypatch.setattr(cluster_verify, "MAXIMUM_DOCUMENT_CHARS", 400)
+    monkeypatch.setattr(verify_fuzzy_dups, "MAXIMUM_DOCUMENT_CHARS", 400)
     monkeypatch.setattr(stages, "SOLVE_MAX_DOCUMENT_CHARS", 400)
     rows = _clusters(random.Random(cap))
     path = tmp_path / "text.parquet"
@@ -57,7 +57,7 @@ def test_solve_matches_cluster_verify(tmp_path, monkeypatch, cap):
         ),
         path,
     )
-    reference = {m["id"] for m in cluster_verify.solve_text_shard(str(path), C075_PARAMS)}
+    reference = {m["id"] for m in verify_fuzzy_dups.solve_text_shard(str(path), C075_PARAMS)}
     id_of = {r["d"]: r["id"] for r in rows}
     stats = stages.SolveStats()
     ours = {id_of[d] for d in stages.solve_sorted_rows([dict(r) for r in rows], stats)}

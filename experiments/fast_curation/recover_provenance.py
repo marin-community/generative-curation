@@ -66,7 +66,7 @@ import pyarrow.parquet as pq
 from fray.types import ResourceConfig
 from marin.datakit.normalize import DEFAULT_MAX_WHITESPACE_RUN_CHARS
 from zephyr.dataset import Dataset, ShardInfo
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 from zephyr.runners import InlineRunner
 
 from experiments.fast_curation.dedup import _kept_text_shard_paths

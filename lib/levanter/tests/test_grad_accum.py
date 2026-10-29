@@ -6,13 +6,19 @@ import haliax
 import haliax as hax
 import haliax.nn as hnn
 import jax
+import jax.numpy as jnp
 import pytest
 from chex import assert_trees_all_close
 from haliax.partitioning import ResourceAxis
+from haliax.quantization import Fp8DotGeneralOp
 from jax.sharding import NamedSharding, PartitionSpec
+from levanter.testing.cpu_devices import run_on_cpu_devices
 from levanter.testing.helpers import use_test_mesh
 
 from levanter.grad_accum import microbatched
+
+
+pytestmark = pytest.mark.tpu
 
 
 class Mlp(eqx.Module):
@@ -78,3 +84,77 @@ def test_accumulate_gradients_sharded(parallelism, accum_steps):
 
         for l1, l2 in zip(jax.tree_util.tree_leaves(acc_g), jax.tree_util.tree_leaves(g)):
             assert_trees_all_close(l1, l2, atol=1e-3, rtol=1e-3)
+
+
+def test_accumulate_fp8_gradients_preserves_largest_amax_and_scale():
+    microbatch_size = len(jax.devices())
+    Batch = hax.Axis("Batch", 2 * microbatch_size)
+    In = hax.Axis("In", 8)
+    Out = hax.Axis("Out", 4)
+    linear = hnn.Linear.init(
+        In,
+        Out,
+        key=jax.random.PRNGKey(0),
+        dot_general=Fp8DotGeneralOp.init(amax_history_length=4),
+    )
+    x = hax.named(
+        jnp.concatenate(
+            [
+                jnp.full((microbatch_size, In.size), 32.0),
+                jnp.ones((microbatch_size, In.size)),
+            ]
+        ),
+        (Batch, In),
+    )
+    axis_mapping = {"Batch": ResourceAxis.DATA}
+
+    def loss_fn(model, inputs):
+        return hax.mean(model(inputs) ** 2).scalar(), {}
+
+    @hax.partitioning.named_jit(axis_resources=axis_mapping)
+    def accumulated_grads(model, inputs):
+        grad_fn = eqx.filter_value_and_grad(loss_fn, has_aux=True)
+        grad_fn = microbatched(grad_fn, Batch, microbatch_size, axis_mapping, axis_mapping)
+        return grad_fn(model, inputs)[1]
+
+    with use_test_mesh() as mesh:
+        linear = hax.shard(linear, axis_mapping)
+        x = jax.device_put(x, NamedSharding(mesh, PartitionSpec(ResourceAxis.DATA, None)))
+        grads = accumulated_grads(linear, x)
+
+    assert_trees_all_close(
+        grads.dot_general.input_amax_history,
+        jnp.array([32.0, 0.0, 0.0, 0.0]),
+    )
+    assert_trees_all_close(grads.dot_general.input_scale, linear.dot_general.input_scale)
+
+
+@pytest.mark.timeout(120)
+def test_microbatch_explicit_batch_and_context_sharding_matches_full_batch():
+    run_on_cpu_devices(
+        """
+        import equinox as eqx
+        import haliax as hax
+        import jax
+        import jax.numpy as jnp
+        import numpy as np
+        from jax.sharding import AxisType, Mesh
+        from levanter.grad_accum import microbatched
+
+        mesh = Mesh(np.asarray(jax.devices()).reshape(4, 2), ("data", "context"), axis_types=(AxisType.Explicit,) * 2)
+        Batch, Pos = hax.Axis("batch", 8), hax.Axis("position", 8)
+        mapping = {"batch": "data", "position": "context"}
+        with jax.set_mesh(mesh), hax.axis_mapping(mapping):
+            inputs = hax.shard(hax.named(jnp.arange(64, dtype=jnp.float32).reshape(8, 8)/64, (Batch, Pos)))
+            weight = hax.shard(hax.named(jnp.arange(8, dtype=jnp.float32)/8, Pos))
+            def objective(w, x):
+                return hax.mean(hax.square(w*x)).scalar(), {}
+            gradient = eqx.filter_value_and_grad(objective, has_aux=True)
+            accumulated = microbatched(gradient, Batch, 4, mapping, mapping)
+            (expected_loss, _), expected_grad = eqx.filter_jit(gradient)(weight, inputs)
+            (actual_loss, _), actual_grad = eqx.filter_jit(accumulated)(weight, inputs)
+            np.testing.assert_allclose(actual_loss, expected_loss, atol=1e-5, rtol=1e-5)
+            np.testing.assert_allclose(actual_grad.array, expected_grad.array, atol=1e-5, rtol=1e-5)
+        """,
+        device_count=8,
+    )

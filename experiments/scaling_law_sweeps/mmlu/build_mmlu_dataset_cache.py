@@ -71,7 +71,7 @@ def build_cache(cache_dir: str) -> tuple[list[str], list[tuple[str, str]]]:
 def write_report(gcs_dir: str, ok: list[str], failures: list[tuple[str, str]]) -> None:
     import json
 
-    from rigging.filesystem import filesystem
+    from rigging.filesystem.factory import filesystem
 
     report = {"ok": ok, "failures": [{"task": t, "error": e[:500]} for t, e in failures]}
     path = f"{gcs_dir.rstrip('/')}/_build_report.json"
@@ -81,7 +81,7 @@ def write_report(gcs_dir: str, ok: list[str], failures: list[tuple[str, str]]) -
 
 
 def upload_cache(cache_dir: str, gcs_dir: str) -> int:
-    from rigging.filesystem import filesystem
+    from rigging.filesystem.factory import filesystem
 
     fs = filesystem("gcs")
     dest = gcs_dir.rstrip("/")

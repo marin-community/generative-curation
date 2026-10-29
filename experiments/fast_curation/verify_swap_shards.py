@@ -23,7 +23,7 @@ import fsspec
 import pyarrow.parquet as pq
 from fray.types import ResourceConfig
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 
 from experiments.fast_curation.swap_extractor import OUTPUT_ROOT, shard_path
 from experiments.fast_curation.upstream_resiliparse import MIN_TEXT_CHARS

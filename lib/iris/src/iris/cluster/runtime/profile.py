@@ -34,6 +34,12 @@ logger = logging.getLogger(__name__)
 # Target sentinel for profiling the local worker/controller process itself.
 SYSTEM_PROCESS_TARGET = "/system/process"
 
+# Sampling window applied when a ProfileTaskRequest leaves ``duration_seconds`` unset
+# (proto3 zero). The controller forwards the unset field verbatim and sizes its RPC
+# timeout from this value, while the worker and the k8s backend each resolve the
+# default at capture time; one definition keeps the budget and the capture in step.
+DEFAULT_PROFILE_DURATION_SECONDS = 10
+
 
 CPU_FORMAT_MAP: dict[int, tuple[str, str]] = {
     job_pb2.CpuProfile.FLAMEGRAPH: ("flamegraph", "svg"),
@@ -155,8 +161,11 @@ def build_pyspy_dump_cmd(
     include_locals: bool = False,
     include_native: bool = False,
     subprocesses: bool = True,
+    nonblocking: bool = False,
 ) -> list[str]:
     """Build a py-spy dump command for thread-level stack traces."""
+    if nonblocking and include_native:
+        raise ValueError("py-spy needs to pause the process to unwind native frames")
     cmd = [py_spy_bin, "dump", "--pid", pid]
     if subprocesses:
         cmd.append("--subprocesses")
@@ -164,6 +173,8 @@ def build_pyspy_dump_cmd(
         cmd.append("--locals")
     if include_native:
         cmd.append("--native")
+    if nonblocking:
+        cmd.append("--nonblocking")
     return cmd
 
 
@@ -291,6 +302,7 @@ def capture_threads(
     include_locals: bool = False,
     include_native: bool = False,
     subprocesses: bool = True,
+    nonblocking: bool = False,
 ) -> bytes:
     """Collect thread stacks with py-spy dump and return the raw stdout bytes."""
     cmd = build_pyspy_dump_cmd(
@@ -299,6 +311,7 @@ def capture_threads(
         include_locals=include_locals,
         include_native=include_native,
         subprocesses=subprocesses,
+        nonblocking=nonblocking,
     )
     result = dispatch.exec_profiler(cmd, sample_timeout=THREAD_DUMP_TIMEOUT_SECONDS)
     if result.returncode != 0:

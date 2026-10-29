@@ -49,7 +49,7 @@ DEFAULT_TRACKER_PREFIX: str = "gs://marin-us-central1/metadata/region_locks/data
 # prepend `gs://` because rigging stores bare bucket names.
 def _build_region_to_bucket() -> dict[str, str]:
     try:
-        from rigging.filesystem import data_config
+        from rigging.filesystem.cluster_config import data_config
 
         _src = {r: s.name for r, s in data_config().region_buckets.items()}
 
@@ -112,7 +112,7 @@ def detect_current_region(env: dict[str, str] | None = None) -> str:
     #    use `env={}` to simulate "no env signals" without actually hitting GCP).
     if not region and env is None:
         try:
-            from rigging.filesystem import marin_region as _marin_region
+            from rigging.filesystem.cluster_config import marin_region as _marin_region
 
             detected = _marin_region()
             if detected:

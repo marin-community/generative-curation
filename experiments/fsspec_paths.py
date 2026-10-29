@@ -10,7 +10,7 @@ helpers here (fork-owned) instead of rewriting ~65 call sites.
 
 import braceexpand
 import fsspec
-from rigging.filesystem import url_to_fs
+from rigging.filesystem.factory import url_to_fs
 
 
 def fsspec_exists(file_path):

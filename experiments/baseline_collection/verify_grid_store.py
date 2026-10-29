@@ -40,7 +40,7 @@ from experiments.baseline_collection.grid_corpora import GRID_CORPORA, NUM_TOPIC
 from experiments.baseline_collection.grid_store import store_output
 from experiments.baseline_collection.grid_tokenize import tokenize_dir
 from experiments.datakit.cluster.quality.fast_transformer.artifact import BUCKET_EDGES
-from experiments.datakit.store.datakit_store import ClusteredStoreData
+from experiments.datakit.store.shuffle_store import ClusteredStoreData
 from experiments.datakit.store.store_compat import read_artifact, sp_open
 from experiments.fsspec_paths import fsspec_glob
 

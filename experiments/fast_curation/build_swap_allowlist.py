@@ -42,7 +42,7 @@ import pyarrow.parquet as pq
 from fray.types import ResourceConfig
 from marin.datakit.normalize import generate_id
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 
 from experiments.baseline_collection.grid_corpora import (
     GRID_SUFFIX,

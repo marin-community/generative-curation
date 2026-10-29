@@ -45,7 +45,7 @@ from marin.execution.executor import ExecutorStep, executor_main, this_output_pa
 from marin.processing.tokenize import lm_data_config
 from marin.training.training import TrainLmOnPodConfig, run_levanter_train_lm
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 from zephyr.readers import load_jsonl
 
 from experiments.defaults import default_tokenize

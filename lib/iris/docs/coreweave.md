@@ -23,8 +23,7 @@ The table identifies configured hardware, not live free capacity. The canonical
 inventory is [`lib/iris/config/marin.yaml`](../config/marin.yaml); each peer's
 hardware and Kubernetes settings live in `lib/iris/config/<cluster>.yaml`.
 
-Use the [reserve-GPU skill](../../../.agents/skills/reserve-gpu/SKILL.md) for a
-short development session and the [cloud GPU
+Use the `use-iris` skill for a short development session and the [cloud GPU
 tutorial](../../../docs/tutorials/cloud-gpu.md) for a normal Iris job. These
 commands give a read-only view of a candidate cluster:
 
@@ -42,9 +41,8 @@ not a capacity signal. `cluster dashboard` holds a port-forward open until
 Ctrl+C.
 
 Controller lifecycle commands and direct Kubernetes writes change a shared
-cluster. Use the [deployment
-skill](../../../.agents/skills/deploy-iris-controllers/SKILL.md) and obtain
-explicit approval before running them.
+cluster. Use the `use-iris` skill and obtain explicit approval before running
+them.
 
 ## Connecting
 
@@ -150,30 +148,41 @@ namespace scope in
 [`KueueAddon`](../../../infra/pulumi/src/iac/coreweave/kueue.py); do not replace
 that release with an ad hoc cluster-wide install.
 
+Pulumi pins `cks-kueue` 1.5.0, which contains Kueue 0.18.3. Iris explicitly
+enables `TASRecomputeAssignmentWithinSchedulingCycle`, added in Kueue 0.18.2,
+so a workload's hostname assignment is recomputed when an earlier admission in
+the same scheduling cycle consumes that domain.
+
 #### TAS preemption and CPU spillover
 
 All Iris Pods use the topology-aware `cw-tas` ResourceFlavor. Its
 `iris.kueue=true` selector covers every Iris-managed NodePool. Accelerator-free
 Pods request unconstrained TAS, so Kueue records their per-node CPU reservations
-in the same flavor as GPU gangs. `preemption.withinClusterQueue: LowerPriority`
-can then remove a lower-priority CPU Workload from the topology snapshot before
-retrying a blocked GPU gang's fit.
+in the same flavor as GPU gangs. The ClusterQueue's binding GPU and RDMA quotas
+are derived from the configured maximum GPU node count and per-node device
+count; CPU, memory, disk, and Pods retain non-binding sentinels. Accelerator
+quota pressure activates `preemption.withinClusterQueue: LowerPriority`, and TAS
+then checks whether removing lower-priority candidates creates a compatible
+topology before admitting the waiting Workload.
 
 Each Iris band has three Kueue admission tiers. The controller reconciles the
-nine `WorkloadPriorityClass` objects at startup.
+twelve `WorkloadPriorityClass` objects at startup.
 
 | Iris band | Ordinary CPU | Standalone accelerator | Co-scheduled group |
 | --- | ---: | ---: | ---: |
 | batch | 0 | 1 | 2 |
 | interactive | 10 | 11 | 12 |
-| production | 1000 | 1001 | 1002 |
+| production | 1000 | 1000 | 1000 |
+| system | 10000 | 10000 | 10000 |
 
-The ordering is CPU < accelerator < co-scheduled group within a band. Kueue can
-therefore reclaim same-band CPU reservations for one accelerator Pod, or both
-lower tiers for a co-scheduled GPU group. A user-selected higher band still
-outranks every tier in the band below it. Pod `priorityClassName` remains the
-ordinary Iris band, so this ordering affects Kueue admission and preemption but
-does not change kube-scheduler priority within an admitted workload.
+Batch and interactive workloads are ordered CPU < accelerator < co-scheduled
+group within their band. Kueue can reclaim same-band CPU reservations for one
+accelerator Pod, or both lower tiers for a co-scheduled GPU group. SYSTEM and
+PRODUCTION workloads share one Kueue priority within their respective bands, so
+request shape cannot cause same-band preemption. A higher band still outranks
+every tier in the band below it. Pod `priorityClassName` remains the ordinary
+Iris band, so this ordering affects Kueue admission and preemption but does not
+change kube-scheduler priority within an admitted workload.
 
 For example, a `batch` CPU coordinator uses tier `0`, its separately admitted
 accelerator child uses tier `1`, and a co-scheduled CPU/GPU group uses tier `2`.
@@ -181,29 +190,31 @@ Choose the Iris band for operational importance; Iris derives the tier from the
 request shape.
 
 The lowest batch Workload priority is `0`. CoreWeave node-health-check Pods use
-Kubernetes priority `-1`, and Iris batch Pods retain Kubernetes priority `0`.
-Kueue Workload priority and Kubernetes Pod priority are separate scheduling
-domains, but neither representation places Iris work below the health checker.
-
-Workloads created before this mapping use the native band value, equal to the
-new CPU tier. During rollout, a new accelerator or co-scheduled Workload can
-therefore preempt older same-band work. Drain older same-band accelerator and
-co-scheduled Workloads before deployment when they must not be interrupted.
+Kubernetes priority `-1`, bypass Kueue, and carry Kueue's unconstrained-topology
+annotation so they do not consume TAS capacity. Iris batch Pods use priority `0`
+with `PreemptLowerPriority`. Kueue can therefore admit Iris work against that
+capacity, after which kube-scheduler preempts only the lower-priority health-check
+Pods needed for placement. Iris does not delete verification Pods directly.
 
 ```mermaid
 flowchart TD
-    request[RunTaskRequest] --> gang{Co-scheduled group?}
+    request[RunTaskRequest] --> protected{System or production band?}
+    protected -- Yes --> fixed[Use the band's fixed priority]
+    protected -- No --> gang
     gang -- Yes --> native[Use band plus 2<br/>co-scheduled tier]
     gang -- No --> accelerator{Accelerator requested?}
     accelerator -- Yes --> gpu[Use band plus 1<br/>accelerator tier]
     accelerator -- No --> cpu[Use native Iris band<br/>CPU tier]
+    fixed --> queue[Kueue LocalQueue and shared ClusterQueue]
     native --> queue[Kueue LocalQueue and shared ClusterQueue]
     gpu --> queue
     cpu --> queue
-    queue --> fit{TAS topology fit?}
+    queue --> quota{Accelerator quota available?}
+    quota -- No --> preempt[withinClusterQueue: LowerPriority<br/>select compatible victims]
+    preempt --> fit{Quota and TAS fit after victims?}
+    quota -- Yes --> fit
     fit -- Yes --> admit[Admit workload and release scheduling gate]
-    fit -- No --> preempt[withinClusterQueue: LowerPriority<br/>select compatible victims]
-    preempt --> fit
+    fit -- No --> wait[Remain SchedulingGated]
     admit --> schedule[Kubernetes schedules Pods]
 ```
 
@@ -226,6 +237,12 @@ tracked by
 When migrating from the split flavors, apply the NodePool labels before
 switching the ClusterQueue to `cw-tas`, then verify CPU nodes appear in Kueue's
 topology cache.
+
+TAS admission pins each Pod to a hostname from Kueue's capacity snapshot. The
+same-cycle recomputation gate prevents two newly admitted Workloads from keeping
+the same hostname when only one has capacity. If capacity becomes unavailable
+after admission for another reason, kube-scheduler reports an affinity plus
+resource failure and Iris returns the attempt to `PENDING` for fresh admission.
 
 ## Resource ownership
 
@@ -275,10 +292,10 @@ their Kubernetes service account inside the cluster.
 | `kubernetes_provider.service_account` | Optional service account assigned to task Pods. |
 | `kubernetes_provider.host_network` | Enables host networking and RDMA requests for GPU Pods. |
 | `kubernetes_provider.cache_dir` | Node-local cache root. CoreWeave configs use `/mnt/local/iris-cache`. |
+| `kubernetes_provider.cache_max_age` | Maximum time since the last file write or recorded access before the node-agent reclaims a top-level cache entry. Omit it to disable reclamation. |
 | `kubernetes_provider.controller_address` | In-cluster controller address injected into task Pods. |
 | `kubernetes_provider.kueue.cluster_queue` | Pulumi-owned ClusterQueue to which Iris binds its LocalQueue. This is required. |
 | `kubernetes_provider.kueue.topologies` | Optional `group_by` to CoreWeave node-label mappings. |
-| `kubernetes_provider.preempt_namespaces` | Namespaces containing provider health-check Pods that Iris may clear when they block an admitted GPU job. |
 
 An empty `kubernetes_provider.kubeconfig` means in-cluster authentication. That
 is the normal CoreWeave controller configuration.
@@ -323,8 +340,9 @@ The cluster config carries two endpoints for the same S3-compatible store:
 
 Both domains require virtual-hosted bucket addressing. Let Iris, Rigging, or
 [`fsutil`](../../../docs/references/fsutil.md) derive it; do not build endpoint
-URLs by hand. For operator-side access, create a CoreWeave object-storage access
-key and expose only its expected names:
+URLs by hand. Create a personal object-storage access key on the
+[CoreWeave console Access Keys page](https://console.coreweave.com/object-storage/access-keys)
+and export both values before submitting jobs:
 
 ```bash
 export CW_KEY_ID=<key-id>
@@ -332,9 +350,12 @@ export CW_KEY_SECRET=<key-secret>
 uv run fsutil buckets
 ```
 
-During a controller deployment, Iris maps these values to the S3 variables in
-`iris-task-env`. Normal task submissions then receive cluster-managed storage
-access without carrying the operator's shell environment.
+The submitting client forwards these keys into the job's file-delivered secret
+bundle. Iris configures native AWS credential discovery for the task and mounts
+only its storage file into the output uploader. Missing or incomplete keys
+reject a normal CoreWeave submission before replacing an existing job.
+During deployment, the operator's keys go into `iris-storage-secrets` for the
+controller and node health agents alone. Sandboxes receive only explicit secrets.
 
 Task working directories and caches are node-local:
 
@@ -346,22 +367,71 @@ Task working directories and caches are node-local:
 
 Keep `cache_dir` on `/mnt/local`, the node's NVMe storage. The shared Hugging
 Face path is `HF_HUB_CACHE`; Iris deliberately leaves `HF_HOME` private because
-it may contain the submitter's token. HostPath caches are not durable and are
-not automatically pruned, so they can grow until the node is replaced or an
-operator cleans them. Durable outputs belong in object storage.
+it may contain the submitter's token. The CoreWeave configs set `cache_max_age`
+to seven days. Every five minutes, the node-agent removes top-level entries
+outside the uv namespace whose files have not been modified or accessed within
+that age. The sweep ignores directory access times because walking a directory
+updates them. File access times are best-effort: `noatime`, `O_NOATIME`, and
+some memory-mapped reads do not refresh them. The node-agent atomically renames
+an expired entry before recursive deletion so another task can refill the
+original path. Durable outputs belong in object storage.
+
+Iris installs cached packages into Kubernetes task environments with uv's `copy`
+link mode. CoreWeave's task workdirs and shared cache use the same node-local XFS
+filesystem, where the copy shares extents with the cache: a 4.3 GB PyTorch
+install added 44 MB of used space. Unlike symlink mode, a copied environment stays
+usable after its cache entries are removed. Clone mode would behave the same, but
+uv 0.10.3 dropped executable bits when it made XFS reflinks, which left wheel
+binaries such as `ptxas` unrunnable. Later uv releases have not been rechecked.
+
+If a uv install fails against the shared cache but succeeds with a task-local
+cache, Iris records that recovery on the node. Three distinct recoveries within
+30 minutes make the node-agent run `uv cache clean` against the shared cache.
+uv serializes that operation with installs using its cache lock. The generic
+age-based cache reclaimer leaves the uv namespace alone rather than deleting uv
+internals directly.
+
+The node-agent emits `uv_cache_recovery_observed` and `uv_cache_cleared`
+telemetry events for these transitions. Repair-loop errors increment
+`iris_uv_cache_recovery_failures`.
 
 `/cache` is unclaimed node-local scratch: a task that needs a real directory on
-the node rather than a bucket picks its own subdirectory there. Nothing prunes
-it, so treat anything written there as recoverable. `iris.runtime.jax_init` uses
-`/cache/xla` for XLA's per-fusion autotune results on GPU tasks, because XLA
-opens that directory from C++ and cannot read an object-store URL. JAX's own
-compilation cache is the opposite case and stays on object storage under the
-Marin prefix: JAX writes it only from process 0, so a node-local copy would
+the node instead of a bucket picks its own subdirectory there. The node-agent
+reclaims those subdirectories under the same policy, so treat anything written
+there as recoverable. `iris.jax.compile_cache` uses `/cache/xla` for XLA's
+per-fusion autotune results on GPU tasks, because XLA opens that directory from
+C++ and cannot read an object-store URL. Iris warms one local leader per node
+from a FineStore file-set snapshot and has global rank 0 publish newly created
+files in bounded transactions. The remote root is keyed by the launch tree hash
+under 30-day temporary storage; a storage failure starts cold and does not block
+JAX initialization. JAX's own compilation cache stays on object storage under
+the Marin prefix: JAX writes it only from process 0, so a node-local copy would
 leave every other node permanently cold.
 
+### Controller state
+
 `storage.local_state_dir` controls controller SQLite storage. When it is empty,
-Iris creates a controller state PVC. `storage.remote_state_dir` stores durable
-controller checkpoints in object storage.
+Iris creates a controller state PVC. When set, it mounts that directory from the
+node through `hostPath`. `controller.coreweave.hostname` pins the controller to
+the host holding that state; the Deployment retains both the scale-group selector
+and the hostname selector on subsequent deploys. RNO2A, US-EAST-02A, and US-EAST-08A
+configure this pin. Without one, a replacement Pod can land on a different node
+and restore from `storage.remote_state_dir`. Changes after the restored checkpoint
+can be lost. On the original node, startup reuses a healthy local DB only if its
+checkpoint marker matches the selected remote checkpoint (or no remote
+checkpoint exists). Startup selects the latest remote checkpoint unless
+`--checkpoint-path` supplies an explicit one.
+
+To retain the original node during a manual rollout, update the Kubernetes
+Deployment's Pod template with both a `kubernetes.io/hostname` node selector and
+the intended image in one patch, keeping the `Recreate` strategy. Adding the
+selector alone triggers a rollout, so a combined patch avoids an extra restart.
+Also set `controller.coreweave.hostname` in the cluster configuration so
+`iris cluster controller restart` preserves the placement on later deploys.
+
+If a pinned node fails, restore its availability or explicitly move the controller
+and restore its state before changing the hostname. The pin deliberately prevents
+automatic relocation onto a different local disk.
 
 ## Credentials Summary
 
@@ -370,17 +440,20 @@ Credentials have separate owners and scopes:
 | Location | Scope |
 | --- | --- |
 | `~/.kube/coreweave-iris` | Operator access to CKS. It is not copied into Pods. |
-| Checkout-local `.marin.yaml` or explicit job environment | Submitter-provided values such as W&B or Hugging Face credentials. |
+| Checkout-local `.marin.yaml` or explicit job environment | Nonsecret job configuration. |
 | Operator `CW_KEY_ID` and `CW_KEY_SECRET` | Input used when deploying the cluster-managed object-storage Secret. |
-| `iris-task-env` Secret | Object-storage credentials and names listed in `defaults.inject_env`; mounted by the controller and task Pods. |
-| `iris-controller-env` Secret | Controller-only credentials such as the cluster signing key; task Pods do not mount it. |
+| `iris-storage-secrets` Secret | Operator object-storage access for the controller and node health agents alone. |
+| Per-attempt Secret | Submitted and inherited application secrets, including personal CoreWeave keys. The output uploader mounts only the derived storage file. |
+| `iris-controller-secrets` Secret | Controller-only credentials such as the cluster signing key; task Pods do not mount it. |
 | `defaults.task_env` | Non-secret cluster defaults written into task Pod environments. |
 
 The Iris CLI loads `.marin.yaml` only when run from that checkout. SDK
-submissions and commands from another directory must pass their task environment
-explicitly. The deploy path rejects literal secrets before writing
+submissions and commands from another directory must pass checkout-local values
+explicitly; the SDK forwards exported CoreWeave credentials. The deploy path
+rejects literal secrets before writing
 `iris-cluster-config`: references remain in the ConfigMap, while resolved values
-go through the two Secrets above.
+go through the two Secrets above. See [secret delivery](secrets.md) for consumers,
+rotation, and explicit credential threading.
 
 Do not dump Pod environments or use `kubectl describe pod` on a task Pod; literal
 job environment values can appear in the output. Inspect named keys and
@@ -474,8 +547,7 @@ For a new CoreWeave cluster, follow the ownership boundary in order:
    its separate forwarding key and deploy that service before the Iris
    controller.
 6. Register the peer in the parent federation config and deploy the controller
-   through the [deployment
-   skill](../../../.agents/skills/deploy-iris-controllers/SKILL.md).
+   through the `use-iris` skill.
 7. Verify `cluster status`, `list-backends`, the public federation route, and one
    representative topology-aware smoke before sending normal jobs.
 
@@ -499,3 +571,59 @@ guide](../../../infra/pulumi/README.md) for infrastructure, and
 - [`composer.py`](../src/iris/cluster/composer.py) — config-to-backend wiring.
 - [`infra/pulumi/src/iac/coreweave/cluster.py`](../../../infra/pulumi/src/iac/coreweave/cluster.py)
   — Pulumi ownership of CoreWeave prerequisites.
+
+### Node health
+
+The production `cw-rno2a`, `cw-us-east-02a`, and `cw-us-east-08a` clusters
+probe the shared `marin-us-east-02a` bucket. Each uses a separate scratch
+prefix under the bucket's one-day lifecycle rule. The `cw-us-west-04a` CI
+cluster does not enable the check.
+
+```yaml
+kubernetes_provider:
+  node_health:
+    storage:
+      scratch: s3://marin-us-east-02a/tmp/ttl=1d/iris-node-health/CLUSTER
+      interval: 60
+      timeout: 15
+      failure_threshold: 3
+      minimum_healthy_nodes: 2
+    max_cordoned_nodes: 1
+```
+
+The node agent uses operator storage credentials and the endpoint to write, read,
+and delete a 23-byte object at `<scratch>/<node UID>/<boot ID>`. It needs all
+three permissions. Job-specific environment overrides are outside this check.
+Use a dedicated prefix with lifecycle expiry; a node that never recovers can
+leave its object behind. The 15-second subprocess deadline bounds DNS and SDK
+retries. Configuration errors reset the failure streak. Deployment derives
+`environment_revision` from the task Secret revision and task literals, rolls
+agents when they change, and fences reports from older credentials. Do not set
+that field by hand.
+
+The controller cordons after three failed probes only when a fresh majority of
+nodes, at least `minimum_healthy_nodes`, succeeded on the same target after the
+failure began. Missing or stale reports count against the majority. Set
+`max_cordoned_nodes: 0` for observation only. Results and cordon evidence stay
+in the `iris.marin.community/storage-health` and
+`iris.marin.community/storage-health-cordon` node annotations even if Finelog
+is unavailable. The shared service account needs `patch` on Nodes. Cordoning
+does not evict running tasks, and the node-agent
+DaemonSet continues probing cordoned nodes.
+
+A fresh successful probe for the current node and target, started after its
+Iris cordon, uncordons the node and releases its budget annotation. Reboots and
+credential rotation do not prevent recovery. Operator cordons without that
+annotation remain. A manual uncordon alone keeps the budget reserved. If the
+probe cannot confirm recovery, first verify the node is healthy, then release
+it manually:
+
+```bash
+kubectl uncordon NODE
+kubectl annotate node NODE iris.marin.community/storage-health-cordon-
+```
+
+To keep a repaired node cordoned for maintenance, remove the Iris annotation
+while the node is still unschedulable. Inspect reports with
+`kubectl get node NODE -o json`. Do not release the budget during an unresolved
+shared storage outage.

@@ -22,6 +22,7 @@ import levanter.tracker
 import levanter.callbacks
 import levanter.eval
 from levanter import callbacks
+from levanter.callbacks._iris_status import iris_status_reporter
 from levanter.adaptor import (
     AdaptorConfig,
     AdaptorExportConfig,
@@ -543,8 +544,11 @@ def _install_separate_reference_export_hooks(
         except TypeError:
             logger.warning(f"Invalid hf_save_dtype: {export.hf_save_dtype}. Defaulting to None.")
 
+    last_saved_update = None
+
     def save_policy_hf_checkpoint(step):
-        if step.step == 0:
+        nonlocal last_saved_update
+        if step.next_step == 0 or step.next_step == last_saved_update:
             return
 
         upload_to_hf = export.hf_upload or False
@@ -560,6 +564,7 @@ def _install_separate_reference_export_hooks(
             generation_config=export.generation_config,
             **hf_upload_kwargs,
         )
+        last_saved_update = step.next_step
 
     trainer.add_hook(save_policy_hf_checkpoint, every=export.hf_save_steps)
 
@@ -769,7 +774,7 @@ def main(config: TrainDpoConfig):
             every=1,
         )
         trainer.add_hook(
-            callbacks.iris_status_reporter(
+            iris_status_reporter(
                 Pos.size, trainer.config.batch_schedule, trainer.config.num_train_steps, flops_per_example
             ),
             every=10,

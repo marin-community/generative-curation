@@ -50,6 +50,7 @@ def _assert_training_recorded(output_path: str) -> dict:
     return metrics
 
 
+@pytest.mark.tpu
 def test_train_lm():
     with tempfile.TemporaryDirectory() as tmpdir:
         data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir)
@@ -68,6 +69,7 @@ def test_train_lm():
                 train_batch_size=len(jax.devices()),
                 max_eval_batches=1,
                 tracker=JsonFileTrackerConfig(output_path=tmpdir),
+                checkpointer=CheckpointerConfig(base_path=os.path.join(tmpdir, "checkpoints")),
                 require_accelerator=False,
                 distributed=DistributedConfig(initialize_jax_distributed=False),
             ),
@@ -95,6 +97,7 @@ def test_train_lm_fp8():
                 train_batch_size=len(jax.devices()),
                 max_eval_batches=1,
                 tracker=JsonFileTrackerConfig(output_path=tmpdir),
+                checkpointer=CheckpointerConfig(base_path=os.path.join(tmpdir, "checkpoints")),
                 require_accelerator=False,
                 distributed=DistributedConfig(initialize_jax_distributed=False),
             ),
@@ -121,6 +124,7 @@ def test_train_lm_with_lora_adapter():
                 train_batch_size=len(jax.devices()),
                 max_eval_batches=1,
                 tracker=JsonFileTrackerConfig(output_path=tmpdir),
+                checkpointer=CheckpointerConfig(base_path=os.path.join(tmpdir, "checkpoints")),
                 require_accelerator=False,
                 distributed=DistributedConfig(initialize_jax_distributed=False),
             ),
@@ -187,6 +191,7 @@ def test_train_lm_direct_dataset():
                 train_batch_size=len(jax.devices()),
                 max_eval_batches=1,
                 tracker=JsonFileTrackerConfig(output_path=tmpdir),
+                checkpointer=CheckpointerConfig(base_path=os.path.join(tmpdir, "checkpoints")),
                 require_accelerator=False,
                 distributed=DistributedConfig(initialize_jax_distributed=False),
             ),

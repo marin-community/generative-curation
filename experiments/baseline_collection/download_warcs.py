@@ -29,7 +29,7 @@ import requests
 import warcio
 from fray.types import ResourceConfig
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +73,7 @@ def _warc_cache_path(warc_path: str) -> str | None:
     deletion, no bucket-config changes.
     """
     try:
-        from rigging.filesystem import marin_prefix
+        from rigging.filesystem.cluster_config import marin_prefix
 
         prefix = marin_prefix()
         if not prefix.startswith("gs://"):

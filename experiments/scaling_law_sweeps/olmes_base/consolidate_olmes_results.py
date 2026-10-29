@@ -23,7 +23,7 @@ import logging
 import re
 from collections import defaultdict
 
-from rigging.filesystem import filesystem as marin_filesystem
+from rigging.filesystem.factory import filesystem as marin_filesystem
 
 logger = logging.getLogger(__name__)
 

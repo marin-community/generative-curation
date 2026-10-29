@@ -71,7 +71,7 @@ from iris.cluster.types import (
     tpu_device,
 )
 from iris.rpc import job_pb2
-from rigging.filesystem import filesystem as marin_filesystem
+from rigging.filesystem.factory import filesystem as marin_filesystem
 
 logger = logging.getLogger(__name__)
 

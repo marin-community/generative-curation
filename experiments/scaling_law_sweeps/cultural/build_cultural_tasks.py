@@ -31,7 +31,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 from huggingface_hub import hf_hub_download
-from rigging.filesystem import filesystem
+from rigging.filesystem.factory import filesystem
 
 from experiments.scaling_law_sweeps.cultural.cultural_sources import (
     BLEND_REVISION,

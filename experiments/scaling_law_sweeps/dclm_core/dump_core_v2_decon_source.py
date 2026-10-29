@@ -41,7 +41,7 @@ import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
-from rigging.filesystem import filesystem as marin_filesystem
+from rigging.filesystem.factory import filesystem as marin_filesystem
 
 from experiments.scaling_law_sweeps.dclm_core.task_mapping import CORE_TASK_MAP
 

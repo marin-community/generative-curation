@@ -36,11 +36,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cluster-text", required=True, help="Root written by fuzzy_cluster_text.py")
     parser.add_argument("--out", required=True)
-    parser.add_argument("--minimum-containment", type=float, default=0.60)
-    parser.add_argument("--probe-ngrams", type=int, default=32)
-    parser.add_argument("--maximum-candidates", type=int, default=32)
-    parser.add_argument("--exact-scan-maximum", type=int, default=256)
-    parser.add_argument("--limit-files", type=int, default=0, help="Solve only the first N text files")
+    parser.add_argument("--minimum-containment", type=float, default=ClusterDedupParams().minimum_containment)
+    parser.add_argument("--ngram-size", type=int, default=ClusterDedupParams().ngram_size)
+    parser.add_argument("--probe-ngrams", type=int, default=ClusterDedupParams().probe_ngrams)
+    parser.add_argument("--maximum-posting-length", type=int, default=ClusterDedupParams().maximum_posting_length)
+    parser.add_argument("--maximum-candidates", type=int, default=ClusterDedupParams().maximum_candidates)
+    parser.add_argument("--exact-scan-maximum", type=int, default=ClusterDedupParams().exact_scan_maximum)
     parser.add_argument(
         "--files-per-task", type=int, default=DEFAULT_FILES_PER_TASK, help="Grouped text files solved by one map task"
     )
@@ -66,8 +67,10 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     params = ClusterDedupParams(
+        ngram_size=args.ngram_size,
         minimum_containment=args.minimum_containment,
         probe_ngrams=args.probe_ngrams,
+        maximum_posting_length=args.maximum_posting_length,
         maximum_candidates=args.maximum_candidates,
         exact_scan_maximum=args.exact_scan_maximum,
     )
@@ -80,7 +83,6 @@ def main(argv: list[str] | None = None) -> None:
         worker_resources=ResourceConfig(cpu=args.worker_cpu, ram=args.worker_ram, disk=args.worker_disk),
         map_task_resources=task,
         reduce_task_resources=task,
-        text_file_limit=args.limit_files or None,
         files_per_task=args.files_per_task,
         reduce_shards=args.reduce_shards,
         max_shard_failures=args.max_shard_failures,

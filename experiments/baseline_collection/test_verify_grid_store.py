@@ -23,10 +23,10 @@ import pyarrow.parquet as pq
 import pytest
 from fray.local_backend import LocalClient
 from fray.types import ResourceConfig
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 
 from experiments.baseline_collection import grid_corpora, grid_store, grid_tokenize, verify_grid_store
-from experiments.datakit.store.datakit_store import (
+from experiments.datakit.store.shuffle_store import (
     SUBSHARD_PLAN,
     ClusteredStoreData,
     _load_or_persist_plan,

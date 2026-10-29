@@ -35,16 +35,12 @@ import logging
 from typing import TypeVar
 
 import fsspec
-from fray.v2 import ResourceConfig
+from fray.types import ResourceConfig
 from marin.execution.step_runner import StepRunner
 from marin.execution.step_spec import StepSpec
 from marin.processing.classification.deduplication.exact import dedup_exact_document
 from marin.processing.classification.deduplication.fuzzy import dedup_fuzzy_document
-from rigging.filesystem import (
-    check_path_in_region,
-    marin_temp_bucket,
-    region_from_metadata,
-)
+from rigging.filesystem.cluster_config import check_path_in_region, marin_temp_bucket, region_from_metadata
 from rigging.log_setup import configure_logging
 
 from experiments.baseline_collection.dedup.apply_dedup import (

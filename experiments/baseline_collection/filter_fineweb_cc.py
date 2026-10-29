@@ -55,9 +55,9 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from fray.types import ResourceConfig
 from huggingface_hub import HfFileSystem
-from rigging.filesystem import filesystem as marin_filesystem
+from rigging.filesystem.factory import filesystem as marin_filesystem
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 
 logger = logging.getLogger(__name__)
 

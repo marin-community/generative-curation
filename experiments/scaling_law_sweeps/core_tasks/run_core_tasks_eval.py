@@ -44,7 +44,7 @@ _HUB_CACHE_MARKER = "/eval_datasets/core_tasks_hub_cache/"
 
 def _sync_cache(gcs_cache: str, marker: str, local_dir: str) -> int:
     """Sync a GCS cache prefix to a local dir, preserving the sub-tree after `marker`."""
-    from rigging.filesystem import filesystem as marin_filesystem
+    from rigging.filesystem.factory import filesystem as marin_filesystem
 
     base = gcs_cache.rstrip("/")
     fs = marin_filesystem("gcs")
@@ -79,7 +79,7 @@ def _prepare_offline_dataset_cache(gcs_cache: str, local_dir: str = "/tmp/core_t
     Mirrors dclm_core.run_dclm_core_eval._prepare_offline_dataset_cache but for the
     standard CORE_TASKS cache path.
     """
-    from rigging.filesystem import filesystem as marin_filesystem
+    from rigging.filesystem.factory import filesystem as marin_filesystem
 
     base = gcs_cache.rstrip("/")
     fs = marin_filesystem("gcs")
@@ -168,7 +168,7 @@ def main():
         # so failures are diagnosable regardless.
         import traceback
 
-        from rigging.filesystem import filesystem as marin_filesystem
+        from rigging.filesystem.factory import filesystem as marin_filesystem
 
         err = f"HF env: {hf_env}\n\n{traceback.format_exc()}"
         try:

@@ -39,7 +39,8 @@ from dataclasses import dataclass
 import fsspec
 import requests
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext, zephyr_worker_ctx
+from zephyr.context import ZephyrContext
+from zephyr.worker_context import zephyr_worker_ctx
 
 logger = logging.getLogger(__name__)
 

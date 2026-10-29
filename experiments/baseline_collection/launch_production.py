@@ -23,7 +23,9 @@ import time
 from iris.client.client import IrisClient
 from iris.cluster.constraints import Constraint, ConstraintOp, WellKnownAttribute, preemptible_constraint
 from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec, tpu_device
-from rigging.filesystem import REGION_TO_DATA_BUCKET
+from rigging.filesystem.cluster_config import data_config
+
+REGION_TO_DATA_BUCKET = {region: spec.name for region, spec in data_config().region_buckets.items()}
 
 # All known regions — used to override parent region inheritance
 ALL_REGIONS = sorted(REGION_TO_DATA_BUCKET.keys())

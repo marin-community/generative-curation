@@ -122,7 +122,7 @@ def _load_legacy_num_batches() -> dict[str, int]:
     from concurrent.futures import ThreadPoolExecutor
 
     from google.cloud import storage as gcs_storage
-    from rigging.filesystem import data_config
+    from rigging.filesystem.cluster_config import data_config
 
     REGION_TO_DATA_BUCKET = {r: s.name for r, s in data_config().region_buckets.items()}
 
@@ -215,7 +215,7 @@ def _load_spec_num_batches(spec_id: str) -> dict[str, int]:
     from concurrent.futures import ThreadPoolExecutor
 
     from google.cloud import storage as gcs_storage
-    from rigging.filesystem import data_config
+    from rigging.filesystem.cluster_config import data_config
 
     REGION_TO_DATA_BUCKET = {r: s.name for r, s in data_config().region_buckets.items()}
 
@@ -583,7 +583,7 @@ def _scan_progress_quick(spec_id: str) -> dict:
     Does NOT check _done markers (too expensive per-WARC). Use deep scan for done counts.
     """
     from google.cloud import storage as gcs_storage
-    from rigging.filesystem import data_config
+    from rigging.filesystem.cluster_config import data_config
 
     REGION_TO_DATA_BUCKET = {r: s.name for r, s in data_config().region_buckets.items()}
 
@@ -720,7 +720,7 @@ def _scan_progress_quick(spec_id: str) -> dict:
 def _scan_progress_deep(spec_id: str) -> dict:
     """Deep scan: list ALL blobs to get batch counts, done markers, and activity. ~60s+."""
     from google.cloud import storage as gcs_storage
-    from rigging.filesystem import data_config
+    from rigging.filesystem.cluster_config import data_config
 
     REGION_TO_DATA_BUCKET = {r: s.name for r, s in data_config().region_buckets.items()}
 

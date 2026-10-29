@@ -26,7 +26,7 @@ import logging
 import os
 from dataclasses import dataclass
 
-from experiments.datakit.store.datakit_store import ClusteredStoreData
+from experiments.datakit.store.shuffle_store import ClusteredStoreData
 from experiments.datakit.store.store_compat import read_artifact
 from experiments.scaling_law_sweeps.region_tracker import REGION_TO_BUCKET
 

@@ -8,10 +8,11 @@ GETs and the CW read-role bearer token — no kubernetes client. K8sFleet fans a
 query out across every cluster and stamps a ``cluster`` column, so one response
 covers the fleet.
 
-The pod-level scans (crashloops, pending, termination candidates) cover every namespace except the
-provider-managed prefixes in PROVIDER_NAMESPACE_PREFIXES: CoreWeave's per-node
-daemons are thousands of pods of someone else's infrastructure, while the
-namespaces we operate hold about a hundred.
+The pod-level scans (crashloops, pending, workload allocations, termination
+candidates) cover every namespace except the provider-managed prefixes in
+PROVIDER_NAMESPACE_PREFIXES: CoreWeave's per-node daemons are thousands of
+pods of someone else's infrastructure. Workload pod counts in our namespaces
+grow with the Iris fleet.
 
 Failure semantics: a cluster that cannot be queried becomes labeled rows inside
 the aggregate response — never an empty result — so healthy clusters keep
@@ -25,11 +26,12 @@ webhook rule — deliberate, because unknown admission state is exactly the
 failure class it watches.
 """
 
+import json
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TypeVar
@@ -60,6 +62,11 @@ STUCK_TERMINATION_OVERDUE_SECONDS = 120
 
 _GPU_RESOURCE = "nvidia.com/gpu"
 _IRIS_TASK_ID_ENV = "IRIS_TASK_ID"
+_IRIS_TASK_RESOURCES_ENV = "IRIS_TASK_RESOURCES"
+_IRIS_MANAGED_LABEL = "iris.managed"
+_IRIS_JOB_ID_LABEL = "iris.job_id"
+_IRIS_TASK_ID_ANNOTATION = "iris.task_id"
+_IRIS_TASK_CONTAINER = "task"
 _TERMINAL_POD_PHASES = frozenset(("Succeeded", "Failed"))
 _FINELOG_CONTAINER = "finelog"
 _FINELOG_FALLBACK_SERVER = "finelog-mirror"
@@ -161,6 +168,25 @@ class TerminationClass(StrEnum):
     TERMINAL = "terminal"
     UNBOUND = "unbound"
     NODE_CLEANUP = "node_cleanup"
+
+
+@dataclass(frozen=True)
+class WorkloadAllocation:
+    """Current placement and resource request for one Iris task pod."""
+
+    namespace: str
+    pod: str
+    node: str
+    job: str
+    task: str
+    phase: str
+    ready: bool
+    priority_class: str
+    age_seconds: int
+    cpu_request_millicores: int
+    memory_request_bytes: int
+    gpu_request_count: int
+    gpu_variant: str
 
 
 @dataclass(frozen=True)
@@ -311,24 +337,29 @@ class K8sSource:
                 raise K8sError(K8sErrorClass.AUTH, f"{path}: HTTP {response.status_code}")
             if response.status_code != 200:
                 raise K8sError(K8sErrorClass.HTTP, f"{path}: HTTP {response.status_code}")
-            return response.json()
+            try:
+                return response.json()
+            except json.JSONDecodeError as err:
+                raise K8sError(K8sErrorClass.HTTP, f"{path}: invalid JSON at position {err.pos}") from None
         raise AssertionError("unreachable")
 
     def _list(self, path: str, params: dict | None = None) -> list[dict]:
-        """LIST with limit/continue pagination, concatenating the pages' items."""
+        return list(self._iter_list(path, params))
+
+    def _iter_list(self, path: str, params: dict | None = None) -> Iterator[dict]:
+        """Yield resource dictionaries while retaining only the current LIST page."""
         params = dict(params or {})
         params["limit"] = _LIST_PAGE
-        items: list[dict] = []
         for _ in range(_MAX_LIST_PAGES):
             page = self._get(path, params)
             assert page is not None
-            items.extend(page.get("items", []))
+            yield from page.get("items", [])
             cont = (page.get("metadata") or {}).get("continue")
+            del page
             if not cont:
-                return items
+                return
             params["continue"] = cont
         logger.warning("%s: %s pagination stopped after %d pages", self._target.name, path, _MAX_LIST_PAGES)
-        return items
 
     def probe(self) -> int:
         """Round-trip /version (cheap, still authenticated) and return the latency in ms."""
@@ -452,7 +483,7 @@ class K8sSource:
 
     def finelog_pods(self) -> list[FinelogPod]:
         """Report each finelog Deployment, including a Missing row when it has no pod."""
-        rows = []
+        rows: list[FinelogPod] = []
         for deployment in self._finelog_deployments():
             metadata = deployment.get("metadata") or {}
             namespace = metadata.get("namespace") or "default"
@@ -530,12 +561,14 @@ class K8sSource:
         names = [(ns.get("metadata") or {}).get("name") or "" for ns in namespaces]
         return [name for name in names if name and not name.startswith(PROVIDER_NAMESPACE_PREFIXES)]
 
-    def _scan_pods(self, field_selector: str | None) -> list[dict]:
-        pods: list[dict] = []
-        params = {"fieldSelector": field_selector} if field_selector else None
+    def _scan_pods(self, field_selector: str | None, *, label_selector: str | None = None) -> Iterator[dict]:
+        params = {}
+        if field_selector:
+            params["fieldSelector"] = field_selector
+        if label_selector:
+            params["labelSelector"] = label_selector
         for namespace in self._scanned_namespaces():
-            pods.extend(self._list(f"/api/v1/namespaces/{namespace}/pods", params))
-        return pods
+            yield from self._iter_list(f"/api/v1/namespaces/{namespace}/pods", params)
 
     def crashloops(self) -> list[dict]:
         """One row per container sitting in a backoff waiting state, across the scanned namespaces."""
@@ -559,6 +592,20 @@ class K8sSource:
                 )
         return rows
 
+    def control_plane_crashloop_count(self) -> int:
+        """Count backoff containers only in the watched deployments."""
+        count = 0
+        for component in WATCHED_COMPONENTS:
+            deployment = self._deployment(component)
+            if deployment is None:
+                continue
+            for pod in self._deployment_pods(component.namespace, deployment):
+                count += sum(
+                    ((status.get("state") or {}).get("waiting") or {}).get("reason") in BACKOFF_REASONS
+                    for status in _container_statuses(pod)
+                )
+        return count
+
     def pending(self) -> list[dict]:
         """One row per Pending pod in the scanned namespaces, split into scheduling_gated vs pending, oldest first."""
         pods = self._scan_pods("status.phase=Pending")
@@ -578,6 +625,45 @@ class K8sSource:
             )
         rows.sort(key=lambda row: row["age_seconds"] or 0, reverse=True)
         return rows
+
+    def workload_allocations(self) -> list[WorkloadAllocation]:
+        """Live Iris task placement and requested resources, one row per pod."""
+        rows: list[WorkloadAllocation] = []
+        for pod in self._scan_pods(
+            "status.phase!=Succeeded,status.phase!=Failed", label_selector=f"{_IRIS_MANAGED_LABEL}=true"
+        ):
+            metadata = pod.get("metadata") or {}
+            labels = metadata.get("labels") or {}
+            if labels.get(_IRIS_MANAGED_LABEL) != "true":
+                continue
+            status = pod.get("status") or {}
+            phase = status.get("phase") or ""
+            if phase in _TERMINAL_POD_PHASES:
+                continue
+            task = (metadata.get("annotations") or {}).get(_IRIS_TASK_ID_ANNOTATION) or _iris_task_attempt(pod)
+            if not task:
+                continue
+            resources = _iris_task_resources(pod)
+            gpu = (resources.get("device") or {}).get("gpu") or {}
+            spec = pod.get("spec") or {}
+            rows.append(
+                WorkloadAllocation(
+                    namespace=metadata.get("namespace") or "",
+                    pod=metadata.get("name") or "",
+                    node=spec.get("nodeName") or "",
+                    job=_root_job_id(task, labels.get(_IRIS_JOB_ID_LABEL) or ""),
+                    task=task,
+                    phase=phase,
+                    ready=_pod_condition(pod, "Ready").get("status") == "True",
+                    priority_class=spec.get("priorityClassName") or "",
+                    age_seconds=_age_seconds(metadata.get("creationTimestamp")) or 0,
+                    cpu_request_millicores=int(resources.get("cpu_millicores") or 0),
+                    memory_request_bytes=int(resources.get("memory_bytes") or 0),
+                    gpu_request_count=int(gpu.get("count") or 0),
+                    gpu_variant=gpu.get("variant") or "",
+                )
+            )
+        return sorted(rows, key=lambda row: (row.node, row.job, row.task))
 
     def node_architectures(self) -> dict[str, str]:
         architectures = {}
@@ -656,7 +742,7 @@ class K8sSource:
                     gpu_count=_pod_gpu_count(pod),
                     task_attempt=_iris_task_attempt(pod),
                     task_label=labels.get("iris.task_id") or "",
-                    job_label=labels.get("iris.job_id") or "",
+                    job_label=labels.get(_IRIS_JOB_ID_LABEL) or "",
                     priority_class=spec.get("priorityClassName") or "",
                     finalizers=",".join(finalizers),
                     classification=_termination_class(pod, overdue_seconds),
@@ -711,6 +797,7 @@ class K8sSource:
             metadata = node.get("metadata") or {}
             annotations = metadata.get("annotations") or {}
             labels = metadata.get("labels") or {}
+            allocatable = (node.get("status") or {}).get("allocatable") or {}
             conditions = {
                 condition.get("type"): condition
                 for condition in (node.get("status") or {}).get("conditions") or []
@@ -726,6 +813,9 @@ class K8sSource:
                     "compute_class": labels.get(_COMPUTE_CLASS_LABEL, ""),
                     "gpu_model": labels.get(_GPU_MODEL_LABEL, ""),
                     "gpu_capacity": _node_gpu_capacity(node),
+                    "cpu_allocatable": allocatable.get("cpu", ""),
+                    "memory_allocatable": allocatable.get("memory", ""),
+                    "gpu_allocatable": _node_gpu_allocatable(node),
                     "rack": labels.get(_RACK_LABEL, ""),
                     "rack_name": labels.get(_RACK_NAME_LABEL, ""),
                     "rack_slot": labels.get(_RACK_SLOT_LABEL, ""),
@@ -830,11 +920,19 @@ class K8sSource:
 
 
 def _node_gpu_capacity(node: dict) -> int:
-    raw = ((node.get("status") or {}).get("capacity") or {}).get(_GPU_RESOURCE, 0)
+    return _node_gpu_quantity(node, "capacity")
+
+
+def _node_gpu_allocatable(node: dict) -> int:
+    return _node_gpu_quantity(node, "allocatable")
+
+
+def _node_gpu_quantity(node: dict, field: str) -> int:
+    raw = ((node.get("status") or {}).get(field) or {}).get(_GPU_RESOURCE, 0)
     try:
         return int(raw)
     except (TypeError, ValueError) as err:
-        raise ValueError(f"invalid {_GPU_RESOURCE} capacity quantity: {raw!r}") from err
+        raise ValueError(f"invalid {_GPU_RESOURCE} {field} quantity: {raw!r}") from err
 
 
 def _node_ready(node: dict) -> bool:
@@ -921,13 +1019,28 @@ def _pod_gpu_count(pod: dict) -> int:
 
 
 def _iris_task_attempt(pod: dict) -> str:
+    return _iris_task_environment_value(pod, _IRIS_TASK_ID_ENV)
+
+
+def _iris_task_environment_value(pod: dict, variable: str) -> str:
     for container in (pod.get("spec") or {}).get("containers") or []:
-        if container.get("name") != "task":
+        if container.get("name") != _IRIS_TASK_CONTAINER:
             continue
         for item in container.get("env") or []:
-            if item.get("name") == _IRIS_TASK_ID_ENV:
+            if item.get("name") == variable:
                 return item.get("value") or ""
     return ""
+
+
+def _iris_task_resources(pod: dict) -> dict:
+    return json.loads(_iris_task_environment_value(pod, _IRIS_TASK_RESOURCES_ENV) or "{}")
+
+
+def _root_job_id(task: str, fallback: str) -> str:
+    parts = task.removeprefix("/").split("/")
+    if task.startswith("/") and len(parts) >= 2:
+        return f"/{parts[0]}/{parts[1]}"
+    return fallback or task
 
 
 def _termination_class(pod: dict, overdue_seconds: int | None) -> TerminationClass:
@@ -991,6 +1104,9 @@ class K8sFleet:
 
     def pending(self) -> list[dict]:
         return self._fan_out(lambda s: s.pending(), self._error_row)
+
+    def workload_allocations(self) -> list[dict]:
+        return self._fan_out(lambda source: [asdict(row) for row in source.workload_allocations()], self._error_row)
 
     def termination_candidates(self) -> list[TerminatingPodResult]:
         return self._collect(
@@ -1094,6 +1210,12 @@ class K8sFleet:
 
         return self._fan_out(
             counts, lambda err: [{"scope": s, "value": 0} for s in (SCOPE_CONTROL_PLANE, SCOPE_WORKLOAD)]
+        )
+
+    def alert_control_plane_crashloops(self) -> list[dict]:
+        return self._fan_out(
+            lambda source: [{"scope": SCOPE_CONTROL_PLANE, "value": source.control_plane_crashloop_count()}],
+            lambda _err: [{"scope": SCOPE_CONTROL_PLANE, "value": 0}],
         )
 
     def alert_webhook_ready(self) -> list[dict]:

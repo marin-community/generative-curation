@@ -24,10 +24,10 @@ from typing import Any
 import fsspec
 import pyarrow.parquet as pq
 from fray.types import ResourceConfig
-from rigging.filesystem import rebase_file_path
+from rigging.filesystem.storage_path import rebase_file_path
 from zephyr import counters
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 from zephyr.readers import load_file as zephyr_load_file
 
 from experiments.fsspec_paths import fsspec_glob

@@ -59,7 +59,7 @@ import fsspec
 import pyarrow.parquet as pq
 from fray.types import ResourceConfig
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 
 from experiments.baseline_collection.extraction_specs import get_spec
 from experiments.baseline_collection.fasttext_useful_classifier import (

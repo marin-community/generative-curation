@@ -6,7 +6,7 @@
 This uses ExecutorStep + remote() which is the proven path for vLLM-on-TPU jobs.
 """
 
-from fray.v2 import ResourceConfig, TpuConfig
+from fray.types import ResourceConfig, TpuConfig
 from marin.execution.executor import ExecutorStep, executor_main
 from marin.execution.remote import remote
 

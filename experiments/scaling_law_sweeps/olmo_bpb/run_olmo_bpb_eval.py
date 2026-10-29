@@ -127,7 +127,7 @@ def _bpb_for_task(harness, requests: list[dict]) -> dict:
 
 
 def _write_results(output_dir: str, payload: dict) -> None:
-    from rigging.filesystem import filesystem as marin_filesystem
+    from rigging.filesystem.factory import filesystem as marin_filesystem
 
     out = f"{output_dir.rstrip('/')}/results.json"
     with marin_filesystem("gcs").open(out, "w") as f:
@@ -137,7 +137,7 @@ def _write_results(output_dir: str, payload: dict) -> None:
 
 def _read_existing_results(output_dir: str) -> dict | None:
     """Load a prior results.json (for --merge), or None if absent/unreadable."""
-    from rigging.filesystem import filesystem as marin_filesystem
+    from rigging.filesystem.factory import filesystem as marin_filesystem
 
     path = f"{output_dir.rstrip('/')}/results.json"
     fs = marin_filesystem("gcs")
@@ -149,7 +149,7 @@ def _read_existing_results(output_dir: str) -> dict | None:
 
 def _write_error(output_dir: str, message: str) -> None:
     """Best-effort _error.txt so the launcher's incomplete-detection surfaces failures."""
-    from rigging.filesystem import filesystem as marin_filesystem
+    from rigging.filesystem.factory import filesystem as marin_filesystem
 
     try:
         with marin_filesystem("gcs").open(f"{output_dir.rstrip('/')}/_error.txt", "w") as f:
@@ -301,7 +301,7 @@ def _drive(args) -> None:
     }
     _write_results(args.output_dir, payload)
     if args.done_marker:
-        from rigging.filesystem import filesystem as marin_filesystem
+        from rigging.filesystem.factory import filesystem as marin_filesystem
 
         with marin_filesystem("gcs").open(f"{args.output_dir.rstrip('/')}/{args.done_marker}", "w") as f:
             f.write("")

@@ -38,9 +38,10 @@ import fsspec
 from fray.types import ResourceConfig
 from levanter.data.text import TextLmDatasetFormat
 from marin.processing.tokenize.tokenize import TokenizeConfig, tokenize
-from rigging.filesystem import marin_prefix
+from rigging.filesystem.cluster_config import marin_prefix
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext, zephyr_worker_ctx
+from zephyr.context import ZephyrContext
+from zephyr.worker_context import zephyr_worker_ctx
 
 logger = logging.getLogger(__name__)
 

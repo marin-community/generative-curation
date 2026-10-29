@@ -36,7 +36,7 @@ from dataclasses import dataclass
 import fsspec
 import requests
 import warcio
-from fray.v2.types import ResourceConfig as ZephyrResourceConfig
+from fray.types import ResourceConfig as ZephyrResourceConfig
 from zephyr import Dataset, ZephyrContext
 
 logger = logging.getLogger(__name__)

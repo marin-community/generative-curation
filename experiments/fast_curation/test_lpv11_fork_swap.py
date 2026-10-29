@@ -18,7 +18,7 @@ from marin.datakit.normalize import generate_id
 from experiments.baseline_collection import grid_corpora
 from experiments.baseline_collection.decode_warcs_clean import _warc_path_hash
 from experiments.baseline_collection.grid_corpora import Stage, stage_shard_output
-from experiments.datakit.store.datakit_store import _ids_match, _load_cluster_table, _load_quality_table
+from experiments.datakit.store.shuffle_store import _ids_match, _load_cluster_table, _load_quality_table
 from experiments.fast_curation import attach_lpv11_fork_labels as attach
 from experiments.fast_curation import build_lpv11_swap_allowlist as bsa
 from experiments.fast_curation import lpv11_fork_extractor as fork

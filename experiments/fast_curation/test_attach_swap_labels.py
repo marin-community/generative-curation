@@ -16,7 +16,7 @@ from marin.datakit.normalize import generate_id
 
 from experiments.baseline_collection import grid_corpora
 from experiments.baseline_collection.grid_corpora import Stage, stage_shard_output
-from experiments.datakit.store.datakit_store import _load_cluster_table, _load_quality_table
+from experiments.datakit.store.shuffle_store import _load_cluster_table, _load_quality_table
 from experiments.fast_curation import attach_swap_labels as asl
 
 LABELS = [f"topic_{i}" for i in range(grid_corpora.NUM_TOPICS)]

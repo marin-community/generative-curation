@@ -58,7 +58,7 @@ from marin.datakit.normalize import generate_id
 from rigging.log_setup import configure_logging
 from zephyr import counters
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 from zephyr.readers import load_jsonl
 
 from experiments.baseline_collection.build_hq_distill_dataset import (

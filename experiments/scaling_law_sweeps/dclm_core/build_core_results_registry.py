@@ -34,7 +34,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 
-from rigging.filesystem import filesystem as marin_filesystem
+from rigging.filesystem.factory import filesystem as marin_filesystem
 
 logger = logging.getLogger(__name__)
 

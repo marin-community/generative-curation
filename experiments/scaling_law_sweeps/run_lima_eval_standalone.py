@@ -263,7 +263,7 @@ def main(argv: list[str] | None = None) -> None:
     # MARIN_PREFIX is auto-set by Iris to the local region's bucket based on
     # where the worker landed. All reads must stay under it; the only
     # cross-region write allowed is the final result JSON to `--output-prefix`.
-    from rigging.filesystem import marin_prefix
+    from rigging.filesystem.cluster_config import marin_prefix
 
     prefix = marin_prefix()
     meta = parse_run_name(args.run_name)

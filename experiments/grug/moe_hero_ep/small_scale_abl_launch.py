@@ -1,18 +1,15 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Small-scale hero-shape ablation: d768 / d1024 / d1280 / d1536.
+"""Small-scale hero-shape ablation: d768 / d1024 / d1280 / d1536 / d2048.
 
-Downsized copies of the ``moe_hero_ep`` hero shape (hidden-wide routed experts, top-4, two shared,
-SConv, hybrid GQA, ``fixed_all_to_all`` EP MoE) at the small sweep widths, each trained to 750 tokens
-per active parameter (the EP sweep budget). The architecture, data (datakit two-phase mixture),
-evals (paloma + uncheatable every 1k), and per-size step counts match the Aug hero LR sweep grid
-(issue #7856) so these one-rack EP runs are comparable to the FSDP sweep points; only the
-width/depth/head split and the token budget shrink relative to the d6144 shape.
+These runs mirror the EP hero: 384 routed experts, top-8 routing, hidden/2-wide experts in a hidden/2
+latent, two shared experts, and the pooled-wave all-to-all transport at receiver/sender capacity 1.15.
+Each run uses the small sweep width and 750 tokens per active parameter. The runs use the Harrier
+2026.08.17.1 mixture.
 
-Each ``--size`` submits one job on the fleet ``--target`` names: a GB200 rack (EP64), 8 H100 nodes
-(EP64), or 2 H100 nodes (EP16). The expert axis spans the fleet, and it sets cell size, so the
-target is not just a hardware choice -- see the ``TARGETS`` comments.
+Each ``--size`` submits one job on the fleet named by ``--target``. The target sets default
+expert-axis and cell sizes; ``--expert-axis-size`` overrides the expert axis. See ``TARGETS``.
 """
 
 import dataclasses
@@ -26,30 +23,38 @@ from fray.cluster import ResourceConfig
 from levanter.callbacks.profiler import ProfilerConfig
 from levanter.callbacks.watch import WatchConfig
 from levanter.checkpoint import CheckpointerConfig
-from levanter.data.text.datasets import ConcatDatasetComponent, DatasetComponent
 from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import TrainerConfig
-from marin.datakit.source_key import datakit_source_path
 from marin.execution.build_context import resolve_version
 from marin.execution.lazy import ArtifactStep, StepContext
 from marin.experiment.cli import build_options
 from marin.experiment.namespacing import user_namespaced_name
-from rigging.filesystem import prefix_join
+from rigging.filesystem.storage_path import prefix_join
 
 from experiments.datasets.paloma import paloma_datasets
 from experiments.datasets.uncheatable import uncheatable_datasets
-from experiments.grug.moe.launch_datakit_moe_mix import _datakit_data_config, _val_component
-from experiments.grug.moe_hero_ep.heuristic import MoeHeuristic
-from experiments.grug.moe_hero_ep.launch import (
+from experiments.grug.moe_hero_ep.harrier_mix_2026_08_17_1 import (
+    HARRIER_MIX_2026_08_17_1_STORE,
+    HARRIER_MIX_2026_08_17_1_TAG,
+    harrier_mix_2026_08_17_1_data_config,
+)
+from experiments.grug.moe_hero_ep.hero_recipe import (
     DEFAULT_WANDB_PROJECT,
     HERO_EP_NODES,
     HERO_GPUS_PER_NODE,
-    HERO_MIXED_PRECISION,
-    HERO_PROCESSES_PER_TASK,
     HeroThroughputResult,
 )
+from experiments.grug.moe_hero_ep.heuristic import MoeHeuristic
+from experiments.grug.moe_hero_ep.launch_diagnostics import validated_batch_axis_size
 from experiments.grug.moe_hero_ep.model import GrugModelConfig, QbEstimator
-from experiments.grug.moe_hero_ep.train import GrugEvalConfig, GrugRunConfig, GrugTrainerConfig, run_grug
+from experiments.grug.moe_hero_ep.train import (
+    GrugEvalConfig,
+    GrugRunConfig,
+    GrugTrainerConfig,
+    TrainingDataMode,
+    grug_trainer_mesh_config,
+    run_grug,
+)
 from experiments.marin_tokenizer import marin_tokenizer
 
 # The EP sweep (issue #8062) settings: 4096-token sequences at batch 1024, 2048 sliding window with
@@ -57,16 +62,30 @@ from experiments.marin_tokenizer import marin_tokenizer
 SEQ_LEN = 4096
 SMALL_BATCH_SIZE = 1024
 # Tokens per step are fixed at ~4M (batch 1024 x seq 4096) to approximate the per-shard token-dropping
-# dynamics under the fixed_all_to_all EP MoE; a sequence-length sweep holds this constant and moves only
+# dynamics under the pooled-wave EP MoE; a sequence-length sweep holds this constant and moves only
 # the context length.
 TOKENS_PER_STEP = SMALL_BATCH_SIZE * SEQ_LEN
+# Receiver and sender capacity both 1.15, matching the EP hero; kept paired through one constant.
+_EP_CAPACITY_FACTOR = 1.15
 SLIDING_WINDOW = 2048
 GLOBAL_EVERY = 4
+# Capped by the training batch: 256 sequences at 262K exceed the batch-16 training step by 16x and
+# exhaust HBM. Every rung whose batch is at least 256 (all the 4K-16K ladder rungs) keeps its
+# historical eval sample, so earlier ablations stay comparable.
 EVAL_BATCH_SIZE = 256
+
+
+def eval_batch_size_for(*, batch_size: int, batch_axes_product: int) -> int:
+    """Return the capped evaluation batch size, rounded up to fit the batch shards."""
+    target = min(EVAL_BATCH_SIZE, batch_size)
+    return math.ceil(target / batch_axes_product) * batch_axes_product
+
+
 # These runs are hours long, so they checkpoint: the trainer restores from the latest committed
 # checkpoint, and an interrupted run would otherwise restart at step 0. A d1280 checkpoint is about
 # 38 GB, against 2.7 TiB at the d6144 hero shape.
 CHECKPOINT_INTERVAL = timedelta(minutes=30)
+SMALL_SCALE_MIXED_PRECISION = "params=float32,compute=bfloat16,output=bfloat16"
 
 # Paloma + uncheatable held-out sets (marin_tokenizer), added as zero-train-weight datakit components
 # so they surface as tagged eval sets -- matching the FSDP sweep.
@@ -98,29 +117,32 @@ class Target:
 # target keeps the all-to-all inside a single NVLink domain instead of crossing InfiniBand.
 #
 # Kernel availability follows the accelerator, in two places. `gpu_fa4_cute` is Blackwell-only: its
-# MMA op accepts sm_100/sm_103/sm_110 and rejects H100's sm_90a outright, and `gpu_fa4_thd` needs
-# fixed-shape THD segment metadata this model does not supply, so Hopper falls back to reference
-# attention. MuonH's `use_syrk` likewise routes the 4D expert-stack Newton-Schulz through QuACK's
+# MMA op accepts sm_100/sm_103/sm_110 and rejects H100's sm_90a outright. MuonH's `use_syrk`
+# likewise routes the 4D expert-stack Newton-Schulz through QuACK's
 # SM100 symmetric GEMM, so Hopper takes the plain vmapped path instead.
 TARGETS: dict[str, Target] = {
     "gb200-rack": Target("GB200", HERO_GPUS_PER_NODE, HERO_EP_NODES, 120, "850g", "1t", "gpu_fa4_cute", True),
-    # 8 nodes, not 1: capacity is per (sender shard, expert) cell, so the shard count sets how
-    # readily cells overflow. EP8 would give 4,096-row cells against 512 at EP64 and would drop far
-    # less on the same routing, which is not the behavior these runs are meant to reproduce.
+    # One tray for context-parallel integration smokes.
+    "gb200-1node": Target("GB200", HERO_GPUS_PER_NODE, 1, 120, "850g", "1t", "gpu_fa4_cute", True),
+    # 8 nodes, not 1: under pooled-wave the receiver cell pools over all senders and is
+    # shard-count-independent, so only the sender pool tracks the fleet. The sender cell is per
+    # (destination shard, wave) and shrinks as 1/shards^2 -- ~50,244 rows at EP8 against ~785 at EP64
+    # on the 1M-token grid -- so EP8 drops far less at the sender, which is not the behavior these
+    # runs reproduce.
     # 32 CPU and 600g, not 120 and 1900g: an H100 node allocates 127 CPU and about 2 TB, so the
     # larger request demands an effectively empty node and Kueue rejects the whole 8-pod gang
     # ("excluded: resource cpu: 39, resource memory: 25" of 65 nodes). Host memory here holds the
     # loader and checkpoint staging -- a d1280 checkpoint is about 38 GB -- so 600g keeps a wide
     # margin, and the trainer is GPU-bound at these capacity factors.
     "h100-8node": Target("H100", 8, 8, 32, "600g", "900g", "reference", False),
-    # 2 nodes = EP16, which reproduces the d6144 hero's per-shard routing statistics exactly.
-    # Cell capacity is `cf * (tokens_per_step / shards) * top_k / num_experts`, so the shard count --
-    # not the expert count -- is what sets cell size. At EP16 with the grid's 1,048,576 tokens per
-    # step, each shard carries the hero's 65,536 tokens and 2,048-row cells. Pair this with
-    # `--seq-len 4096` (the batch widens to 256) and each shard also holds the hero's 16 documents,
-    # instead of the 2 that EP64 gives. Two documents per shard is why the EP64 ablation drops ~7%
-    # at cf 2.5 where the hero drops 0.27%: per-cell load is a sum over correlated document blocks,
-    # so the effective sample size is the document count, not the token count.
+    # 2 nodes = EP16. Under pooled-wave the receiver cell is `cf * tokens_per_step * top_k /
+    # (num_experts * waves)` -- ~8,374 rows at the grid's 1,048,576 tokens per step, shard-count
+    # independent, so it matches the EP64 hero at any fleet. Only the sender pool `cf_s *
+    # tokens_per_step * top_k / (shards^2 * waves)` tracks the shard count, and EP16's sender cell is
+    # ~16x the EP64 hero's -- a much looser sender gate. So this is a small-fleet option, not a
+    # per-shard reproduction of the hero; gb200-rack / h100-8node at EP64 is the faithful sender gate.
+    # (The sender gate pools each shard's ~65,536 tokens over ~2 documents, which is why per-cell
+    # variance -- not the token count -- drives the drop rate.)
     "h100-2node": Target("H100", 8, 2, 32, "600g", "900g", "reference", False),
 }
 
@@ -129,25 +151,42 @@ TARGETS: dict[str, Target] = {
 class Flavor:
     """How the MoE layer shards, and what that implies for routing capacity.
 
-    ``ep`` spans the fleet with expert parallelism and drops assignments above each fixed
-    (sender shard, expert) cell. The FSDP arms keep one expert axis, so every device holds the whole
-    bank and the local `sonic_cute` kernel runs the experts: ``fsdp-nodrop`` at one chunk computes
-    every assignment (dropless), and ``fsdp-chunk4`` splits into four chunks to match the FSDP hero's
-    minor-dropping reference. Both use the same kernel; only the chunk count (drop rate) differs.
+    ``ep`` spans the fleet with expert parallelism and drops assignments through the pooled-wave
+    transport's two gates: a sender pool (per destination shard, capped by
+    ``pooled_transport_capacity_factor``) and per-wave receiver buffers (capped by ``capacity_factor``).
+    The FSDP arms keep one expert axis, so every device holds the whole bank and the local `sonic_cute`
+    kernel runs the experts: ``fsdp-nodrop`` at one chunk computes every assignment (dropless), and
+    ``fsdp-chunk4`` splits into four chunks to match the FSDP hero's minor-dropping reference. Both use
+    the same kernel; only the chunk count (drop rate) differs.
+
+    ``ragged`` spans the fleet like ``ep`` but moves tokens with the ragged all-to-all transport,
+    which has a single gate: per-chunk receiver capacity from ``capacity_factor``. It has no sender
+    pool, so ``pooled_transport_capacity_factor`` does not apply.
     """
 
     expert_axis_size: int | None  # None spans the fleet
     moe_implementation: str
     expert_chunks: int
+    pooled_transport_capacity_factor: float | None = None  # sender pool cap; pooled-wave only
+    num_expert_waves: int = 1  # receiver-buffer waves; pooled-wave only
 
 
 FLAVORS: dict[str, Flavor] = {
-    "ep": Flavor(None, "fixed_all_to_all", 1),
+    # Pooled-wave EP mirroring the hero: 3 receiver waves and a 1.15 sender-pool cap (paired with the
+    # 1.15 receiver capacity_factor default).
+    "ep": Flavor(
+        None, "fixed_pooled_wave_all_to_all", 1, pooled_transport_capacity_factor=_EP_CAPACITY_FACTOR, num_expert_waves=3
+    ),
     # The dropless FSDP arm is `sonic_cute` at one chunk -- "1 computes every assignment" per the FSDP
     # hero -- so it matches `fsdp-chunk4`'s kernel and only the chunk count (drop rate) differs. The
     # `scatter` grouped-GMM path mis-routes this QB/sigmoid-combine model (loss ~1.1 above chunk4).
     "fsdp-nodrop": Flavor(1, "sonic_cute", 1),
     "fsdp-chunk4": Flavor(1, "sonic_cute", 4),
+    # Ragged a2a with the leg-2 lean data path (expert-granular updates, two sequential expert
+    # chunks inside the backend). Per-chunk receiver capacity is capacity_factor/2 of the layer
+    # total, a stricter per-chunk gate than the pooled receiver's -- the drop trajectory under a
+    # trained router is exactly what this flavor exists to measure against `ep`.
+    "ragged": Flavor(None, "ragged_all_to_all", 1),
 }
 
 
@@ -183,20 +222,17 @@ def _small_model(
     num_experts_per_token: int,
     intermediate_dim: int | None,
     latent_dim: int | None,
+    pooled_transport_capacity_factor: float | None = None,
+    num_expert_waves: int = 1,
     qb_use_histogram: bool = False,
     qb_hist_bins: int = 1000,
 ) -> GrugModelConfig:
-    """The hero shape (moe_hero_ep ``HERO_MODEL``) downsized to this width.
-
-    Every routing/MoE/attention-kernel field is kept from the d6144 hero shape; only the width,
-    depth, head split, and intermediate width shrink. ``fixed_all_to_all`` is the EP MoE backend, so
-    ``num_experts`` (192, the hero bank) still divides the EP64 expert axis.
-    """
+    """Build the hero-shape ablation (E384, top-8, pooled-wave) at the selected width."""
     return GrugModelConfig(
         vocab_size=128_256,
         hidden_dim=shape.hidden_dim,
-        # Routed experts default hidden-wide, matching the EP hero; only the shared expert is hidden/2.
-        intermediate_dim=intermediate_dim if intermediate_dim is not None else shape.hidden_dim,
+        # Routed experts default hidden/2-wide in a hidden/2 latent, matching the EP hero.
+        intermediate_dim=intermediate_dim if intermediate_dim is not None else shape.hidden_dim // 2,
         shared_expert_intermediate_dim=shape.hidden_dim // 2,
         num_shared_experts=2,
         num_experts=num_experts,
@@ -219,6 +255,8 @@ def _small_model(
         attention_implementation=attention_implementation,
         moe_implementation=moe_implementation,
         expert_chunks=expert_chunks,
+        pooled_transport_capacity_factor=pooled_transport_capacity_factor,
+        num_expert_waves=num_expert_waves,
         # Routed experts run in a latent space half the hidden width, matching the EP hero arm.
         latent_dim=latent_dim if latent_dim is not None else shape.hidden_dim // 2,
         qb_estimator=QbEstimator.HIST if qb_use_histogram else QbEstimator.TOPK,
@@ -242,25 +280,18 @@ def _active_params(cfg: GrugModelConfig) -> int:
     return cfg.num_layers * (attn + router + routed + latent_proj + shared)
 
 
-def _root_component(component: DatasetComponent | ConcatDatasetComponent) -> DatasetComponent | ConcatDatasetComponent:
-    """Root a datakit component's relative cache_dir against MARIN_PREFIX (recursing into concat
-    children); absolute paths -- e.g. the paloma/uncheatable caches -- pass through unchanged."""
-    if isinstance(component, ConcatDatasetComponent):
-        return dataclasses.replace(component, children={n: _root_component(c) for n, c in component.children.items()})
-    return dataclasses.replace(component, cache_dir=datakit_source_path(component.cache_dir))
-
-
 def build_small_run(
     *,
     run_id: str,
     size: str,
     target: str = "gb200-rack",
     flavor: str = "ep",
-    capacity_factor: float = 1.33,
+    capacity_factor: float = _EP_CAPACITY_FACTOR,
+    transport_capacity_factor: float | None = None,
     seq_len: int = SEQ_LEN,
     tokens_per_step: int = TOKENS_PER_STEP,
-    num_experts: int = 192,
-    num_experts_per_token: int = 4,
+    num_experts: int = 384,
+    num_experts_per_token: int = 8,
     intermediate_dim: int | None = None,
     latent_dim: int | None = None,
     qb_use_histogram: bool = False,
@@ -268,6 +299,9 @@ def build_small_run(
     tokens_per_active_param: int = 750,
     num_train_steps_override: int | None = None,
     watch_interval: int = 10,
+    training_data_mode: TrainingDataMode = TrainingDataMode.MIXTURE,
+    context_axis_size: int = 1,
+    expert_axis_size_override: int | None = None,
     dp_racks: int = 1,
     steps_per_eval: int = 1000,
     version: str | None = None,
@@ -286,6 +320,12 @@ def build_small_run(
     expert-parallel within each rack), which the widest ladder rung needs to hold its batch.
     ``steps_per_eval`` sets both the eval cadence and the permanent-checkpoint cadence, so a
     checkpoint-reload eval job finds a saved state at every eval step.
+
+    ``context_axis_size`` shards the sequence over the ``context`` axis. It takes devices from the
+    axes around it, so a run that keeps expert parallelism as well has to name
+    ``expert_axis_size_override`` rather than let ``--flavor``/``--target`` span the whole fleet.
+    ``num_train_steps_override`` replaces the token budget with an explicit step count, which is
+    what a smoke wants.
     """
     if tokens_per_active_param <= 0:
         raise ValueError(f"tokens_per_active_param must be positive, got {tokens_per_active_param}")
@@ -308,11 +348,30 @@ def build_small_run(
     fleet = TARGETS[target]
     sharding = FLAVORS[flavor]
     # `tokens_per_step` is the per-rack (per expert mesh) token load; it stays fixed so the
-    # fixed-all-to-all drop dynamics are constant across sizes. The global batch scales with the
+    # pooled-wave drop dynamics are constant across sizes. The global batch scales with the
     # rack count, so a wider rung on more racks keeps the same per-rack load as a one-rack rung.
     global_tokens_per_step = tokens_per_step * dp_racks
     batch_size = global_tokens_per_step // seq_len
-    expert_axis_size = fleet.expert_axis_size if sharding.expert_axis_size is None else sharding.expert_axis_size
+    if expert_axis_size_override is not None:
+        expert_axis_size = expert_axis_size_override
+    else:
+        expert_axis_size = fleet.expert_axis_size if sharding.expert_axis_size is None else sharding.expert_axis_size
+    device_count = fleet.gpus_per_node * fleet.nodes * dp_racks
+    batch_axes_product = validated_batch_axis_size(
+        device_count=device_count,
+        dp_racks=dp_racks,
+        batch_size=batch_size,
+        context_axis_size=context_axis_size,
+        expert_axis_size=expert_axis_size,
+    )
+    if seq_len % context_axis_size != 0:
+        raise ValueError(f"context_axis_size={context_axis_size} must divide seq_len={seq_len}")
+    # ``--transport-capacity-factor`` overrides the Flavor's sender-pool cap; ``None`` keeps the paired
+    # 1.15 default. The two pooled-wave gates cap independently, so a run that sweeps only the receiver
+    # (``--capacity-factor``) flattens once the sender gate takes over -- vary this to move that gate.
+    transport_capacity = (
+        transport_capacity_factor if transport_capacity_factor is not None else sharding.pooled_transport_capacity_factor
+    )
     model = _small_model(
         shape,
         capacity_factor,
@@ -324,10 +383,11 @@ def build_small_run(
         num_experts_per_token,
         intermediate_dim,
         latent_dim,
+        transport_capacity,
+        sharding.num_expert_waves,
         qb_use_histogram,
         qb_hist_bins,
     )
-    # Train to `tokens_per_active_param` tokens per active parameter, at the global tokens per step.
     if num_train_steps_override is not None:
         num_steps = num_train_steps_override
     else:
@@ -348,12 +408,27 @@ def build_small_run(
         z_loss_weight=1e-4,
         offload_opt_state=False,  # small models fit HBM; host offload destabilized small runs
         save_checkpoints=True,
+        training_data_mode=training_data_mode,
         expert_axis_size=expert_axis_size,
+        context_axis_size=context_axis_size,
         replica_axis_size=dp_racks,
         sharding_dump_path=None,
     )
-    if model.num_experts % expert_axis_size != 0:
-        raise ValueError(f"num_experts={model.num_experts} must divide the expert axis {expert_axis_size}")
+    # The bank is stored split over (expert, context), so parameter init needs the product to divide it.
+    bank_shards = expert_axis_size * context_axis_size
+    if model.num_experts % bank_shards != 0:
+        raise ValueError(
+            f"num_experts={model.num_experts} must be divisible by expert ({expert_axis_size}) * "
+            f"context ({context_axis_size}) = {bank_shards}"
+        )
+    # Fail fast here (before the fleet is allocated) on the same divisibility the pooled-wave transport
+    # enforces at runtime, mirroring the hero launcher's pre-allocation check.
+    local_experts = model.num_experts // expert_axis_size
+    if model.moe_implementation == "fixed_pooled_wave_all_to_all" and local_experts % model.num_expert_waves != 0:
+        raise ValueError(
+            f"local expert count={local_experts} (num_experts={model.num_experts} / expert axis "
+            f"{expert_axis_size}) must divide num_expert_waves={model.num_expert_waves}"
+        )
     train_resources = ResourceConfig.with_gpu(
         fleet.accelerator,
         count=fleet.gpus_per_node,
@@ -372,8 +447,10 @@ def build_small_run(
             train_batch_size=batch_size,
             num_train_steps=num_steps,
             profiler=ProfilerConfig(enabled=False),
-            mp=jmp.get_policy(HERO_MIXED_PRECISION),
+            mesh=grug_trainer_mesh_config(context_axis_size),
+            mp=jmp.get_policy(SMALL_SCALE_MIXED_PRECISION),
             tracker=WandbConfig(
+                save_code=False,
                 entity="marin-community",
                 project=os.environ.get("WANDB_PROJECT") or DEFAULT_WANDB_PROJECT,
                 tags=[
@@ -382,6 +459,7 @@ def build_small_run(
                     "hero",
                     "ep",
                     "small-abl",
+                    HARRIER_MIX_2026_08_17_1_TAG,
                     f"shape-{size}",
                     f"capacity-{capacity_factor:g}",
                     f"seq{seq_len}",
@@ -390,6 +468,10 @@ def build_small_run(
                     flavor,
                     target,
                     "MHEP",
+                    # Only tagged off the fleet-spanning default, so a plain rung keeps the tag set
+                    # every earlier ablation carries.
+                    *((f"context-{context_axis_size}",) if context_axis_size != 1 else ()),
+                    *((f"expert-axis-{expert_axis_size}",) if expert_axis_size_override is not None else ()),
                 ],
                 group="moe-hero-ep-small-abl",
                 name=run_id,
@@ -409,22 +491,12 @@ def build_small_run(
                 keep_last_temporary_checkpoints=1,
             ),
         )
-        # Datakit two-phase mixture, marin_prefix-rooted (relative bucket paths resolve against the
-        # cluster's region-local prefix). Paloma + uncheatable ride in as zero-train-weight components
-        # so they surface as tagged eval sets.
-        if ctx.is_fingerprint:
-            val_components = {v.name: _val_component(ctx.artifact_path(v)) for v in _VALIDATION}
-        else:
-            val_components = {v.name: ctx.resolved(v).as_component() for v in _VALIDATION}
-        data = _datakit_data_config(
+        data = harrier_mix_2026_08_17_1_data_config(
+            ctx=ctx,
             total_steps=num_steps,
             batch_size=batch_size,
             max_seq_len=seq_len,
-            enable_simulated_epoching=False,
-            val_components=val_components,
-        )
-        data = dataclasses.replace(
-            data, components={name: _root_component(component) for name, component in data.components.items()}
+            validation=_VALIDATION,
         )
         return GrugRunConfig(
             model=model,
@@ -433,7 +505,7 @@ def build_small_run(
             optimizer=optimizer,
             trainer=dataclasses.replace(grug_trainer, trainer=trainer),
             eval=GrugEvalConfig(
-                eval_batch_size=EVAL_BATCH_SIZE,
+                eval_batch_size=eval_batch_size_for(batch_size=batch_size, batch_axes_product=batch_axes_product),
                 steps_per_eval=steps_per_eval,
                 max_eval_batches=8,
                 eval_current=True,
@@ -442,7 +514,9 @@ def build_small_run(
                 # expert-collapsed mesh); a no-op for the FSDP flavors, which already run dropless.
                 dropless_eval=True,
             ),
-            processes_per_task=HERO_PROCESSES_PER_TASK,
+            # One process per GPU on every target: the H100 nodes hold 8 GPUs, not the
+            # GB200 hero's 4, so the count follows the fleet rather than the hero constant.
+            processes_per_task=fleet.gpus_per_node,
         )
 
     return ArtifactStep(
@@ -451,7 +525,7 @@ def build_small_run(
         artifact_type=HeroThroughputResult,
         run=run_grug,
         build_config=build_config,
-        deps=tuple(_VALIDATION),
+        deps=(HARRIER_MIX_2026_08_17_1_STORE, *_VALIDATION),
         runtime_args={"train_resources": train_resources},
     )
 
@@ -495,17 +569,27 @@ def build_small_run(
 @click.option(
     "--capacity-factor",
     type=click.FloatRange(min=0, min_open=True),
-    default=1.33,
+    default=_EP_CAPACITY_FACTOR,
     show_default=True,
-    help="Fixed all-to-all capacity factor (EP hero arm is 1.33). Higher drops fewer and pads more.",
+    help=(
+        "Receiver-buffer capacity factor (pooled-wave EP hero arm is 1.15). The receiver cell pools over "
+        "all senders, so it is rarely the limiting gate; raising this alone flattens once the sender pool "
+        "takes over -- pair it with --transport-capacity-factor."
+    ),
 )
-@click.option("--num-experts", type=click.IntRange(min=1), default=192, help="Routed expert count (hero bank).")
-@click.option("--num-experts-per-token", type=click.IntRange(min=1), default=4, help="Routed experts per token.")
+@click.option(
+    "--transport-capacity-factor",
+    type=click.FloatRange(min=0, min_open=True),
+    default=None,
+    help="Sender-pool capacity factor (the limiting gate). Defaults to the Flavor value (1.15 for `ep`).",
+)
+@click.option("--num-experts", type=click.IntRange(min=1), default=384, help="Routed expert count (hero bank).")
+@click.option("--num-experts-per-token", type=click.IntRange(min=1), default=8, help="Routed experts per token.")
 @click.option(
     "--intermediate-dim",
     type=click.IntRange(min=1),
     default=None,
-    help="Routed expert MLP width. Defaults to hidden_dim (hidden-wide), matching the EP hero.",
+    help="Routed expert MLP width. Defaults to hidden_dim // 2, matching the EP hero.",
 )
 @click.option(
     "--latent-dim",
@@ -541,6 +625,33 @@ def build_small_run(
     help="Steps between gradient and parameter norm logs. Zero disables norm logs.",
 )
 @click.option(
+    "--context-axis-size",
+    type=click.IntRange(min=1),
+    default=1,
+    show_default=True,
+    help="Context-parallel axis width. Must divide --seq-len and the fleet's device count.",
+)
+@click.option(
+    "--expert-axis-size",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Override the expert axis the --flavor and --target imply. Needed when --context-axis-size "
+    "claims devices the expert axis would otherwise span.",
+)
+@click.option(
+    "--num-steps",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Train this many steps instead of the --tokens-per-active-param budget. For smokes.",
+)
+@click.option(
+    "--training-data",
+    type=click.Choice([mode.value for mode in TrainingDataMode]),
+    default=TrainingDataMode.MIXTURE.value,
+    show_default=True,
+    help="Use the configured mixture or reuse a deterministic synthetic batch without opening TensorStore.",
+)
+@click.option(
     "--dp-racks",
     type=click.IntRange(min=1),
     default=1,
@@ -563,6 +674,7 @@ def main(
     seq_len: int,
     tokens_per_step: int,
     capacity_factor: float,
+    transport_capacity_factor: float | None,
     num_experts: int,
     num_experts_per_token: int,
     intermediate_dim: int | None,
@@ -571,6 +683,10 @@ def main(
     qb_hist_bins: int,
     tokens_per_active_param: int,
     watch_interval: int,
+    context_axis_size: int,
+    expert_axis_size: int | None,
+    num_steps: int | None,
+    training_data: str,
     dp_racks: int,
     steps_per_eval: int,
 ) -> ArtifactStep[HeroThroughputResult]:
@@ -582,6 +698,7 @@ def main(
         seq_len=seq_len,
         tokens_per_step=tokens_per_step,
         capacity_factor=capacity_factor,
+        transport_capacity_factor=transport_capacity_factor,
         num_experts=num_experts,
         num_experts_per_token=num_experts_per_token,
         intermediate_dim=intermediate_dim,
@@ -589,7 +706,11 @@ def main(
         qb_use_histogram=qb_histogram,
         qb_hist_bins=qb_hist_bins,
         tokens_per_active_param=tokens_per_active_param,
+        num_train_steps_override=num_steps,
         watch_interval=watch_interval,
+        training_data_mode=TrainingDataMode(training_data),
+        context_axis_size=context_axis_size,
+        expert_axis_size_override=expert_axis_size,
         dp_racks=dp_racks,
         steps_per_eval=steps_per_eval,
     )

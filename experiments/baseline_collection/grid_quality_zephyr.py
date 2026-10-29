@@ -56,7 +56,7 @@ import numpy as np
 from fray.cluster import ResourceConfig
 from zephyr import counters
 from zephyr.dataset import Dataset, ShardInfo
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 from zephyr.runners import InlineRunner
 
 from experiments.baseline_collection import grid_label

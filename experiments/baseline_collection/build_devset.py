@@ -495,7 +495,7 @@ def _fetch_keep(rec: dict) -> dict | None:
     if not url or not text:
         return None
     if _FETCH_URLS is None:
-        from zephyr.execution import zephyr_worker_ctx
+        from zephyr.worker_context import zephyr_worker_ctx
 
         _FETCH_URLS = frozenset(zephyr_worker_ctx().get_shared("fetch_urls"))
     return {"url": url, "full_text": text[:40000]} if url in _FETCH_URLS else None
@@ -506,7 +506,7 @@ def run_fetch_text(args: argparse.Namespace) -> int:
     import pyarrow.parquet as pq
     from fray.types import ResourceConfig
     from zephyr.dataset import Dataset
-    from zephyr.execution import ZephyrContext
+    from zephyr.context import ZephyrContext
 
     urls_tbl = pq.ParquetDataset(
         f"{WORKSPACE}/devset/preview_urls.parquet".replace("gs://", ""), filesystem=fsspec.filesystem("gcs")
@@ -647,7 +647,7 @@ def run_fetch_extractions(args: argparse.Namespace) -> int:
     import pyarrow.parquet as pq
     from fray.types import ResourceConfig
     from zephyr.dataset import Dataset
-    from zephyr.execution import ZephyrContext
+    from zephyr.context import ZephyrContext
 
     from experiments.baseline_collection.provenance_audit_10k import SOURCES
 
@@ -794,7 +794,7 @@ def _fetch_decoded(rec: dict) -> dict | None:
     if not url:
         return None
     if _FETCH_URLS is None:
-        from zephyr.execution import zephyr_worker_ctx
+        from zephyr.worker_context import zephyr_worker_ctx
 
         _FETCH_URLS = frozenset(zephyr_worker_ctx().get_shared("fetch_urls"))
     if url not in _FETCH_URLS:
@@ -807,7 +807,7 @@ def run_fetch_decoded(args: argparse.Namespace) -> int:
     import pyarrow.parquet as pq
     from fray.types import ResourceConfig
     from zephyr.dataset import Dataset
-    from zephyr.execution import ZephyrContext
+    from zephyr.context import ZephyrContext
 
     urls = list(
         pq.ParquetDataset(args.urls.replace("gs://", ""), filesystem=fsspec.filesystem("gcs"))
@@ -982,7 +982,7 @@ def run_content_scan(args: argparse.Namespace) -> int:
     Emits candidates {url, signal, snippet} above threshold; rank/cap/verify happens downstream."""
     from fray.types import ResourceConfig
     from zephyr.dataset import Dataset
-    from zephyr.execution import ZephyrContext
+    from zephyr.context import ZephyrContext
 
     from experiments.baseline_collection.provenance_audit_10k import SOURCES
 
@@ -1024,7 +1024,7 @@ def run_arxiv_audit(args: argparse.Namespace) -> int:
     """Zephyr: over one pipeline's whole corpus, measure LaTeX-garbling + listing rate on arxiv docs."""
     from fray.types import ResourceConfig
     from zephyr.dataset import Dataset
-    from zephyr.execution import ZephyrContext
+    from zephyr.context import ZephyrContext
 
     from experiments.baseline_collection.provenance_audit_10k import SOURCES
 

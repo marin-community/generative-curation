@@ -61,7 +61,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import numpy as np
-from rigging.filesystem import filesystem as marin_filesystem
+from rigging.filesystem.factory import filesystem as marin_filesystem
 
 from experiments.scaling_law_sweeps.olmo_bpb.mmlu_olmes import category_of
 

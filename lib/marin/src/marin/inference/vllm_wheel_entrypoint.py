@@ -4,23 +4,64 @@
 """Verify a Marin vLLM wheel before invoking its normal CLI.
 
 The launcher already names one promoted wheel URL, so startup only checks what building that command
-cannot settle: the PEP 610 record identifies the promoted wheel, ``vllm._C`` comes from inside that
-distribution, and the GPU this process was scheduled onto is one the wheel was compiled for. The
-first two are a pair. A leaked ``PYTHONPATH`` entry holding a complete vLLM install would satisfy the
+cannot settle: the PEP 610 record identifies the promoted wheel, vLLM's compiled extension comes from
+inside that distribution, and the GPU this process was scheduled onto is one the wheel was compiled for.
+The first two are a pair. A leaked ``PYTHONPATH`` entry holding a complete vLLM install would satisfy the
 extension check on its own, because its metadata and its extension agree with each other.
+
+The extension is discovered from the wheel's own ``RECORD`` rather than hardcoded: vLLM renames its
+core extension across CUDA toolchains (``vllm._C`` on CUDA 12, ``vllm._C_stable_libtorch`` on CUDA 13),
+and a hardcoded name breaks the check when it next moves.
 """
 
 import dataclasses
 import importlib
 import importlib.metadata
 import json
+import os
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 _SELECTED_SENTINEL = "MARIN_VLLM_WHEEL_SELECTED="
 _VERIFIED_SENTINEL = "MARIN_VLLM_WHEEL_VERIFIED="
+
+
+def configure_nvrtc_linker_path(distribution: importlib.metadata.Distribution) -> Path | None:
+    """Expose the versioned CUDA NVRTC runtime under the linker name used by JIT extensions.
+
+    NVIDIA's CUDA 13 NVRTC wheel ships ``libnvrtc.so.13`` but no unversioned ``libnvrtc.so``.
+    FlashInfer invokes the system linker while vLLM starts FP8 models, and ``-lnvrtc`` therefore
+    fails even though the runtime library is installed. Keep the installed wheel immutable: create
+    the linker name in a process-private temporary directory and prepend that directory to the
+    compile-time and runtime library search paths.
+
+    Returns the temporary shim directory, or ``None`` when the distribution has no versioned NVRTC
+    runtime.
+    """
+    candidates = sorted(
+        Path(distribution.locate_file(file)).resolve()
+        for file in distribution.files or ()
+        if file.name.startswith("libnvrtc.so.") and "builtins" not in file.name
+    )
+    if not candidates:
+        return None
+    if len(candidates) != 1:
+        raise RuntimeError(f"Expected exactly one versioned NVRTC runtime, found {candidates}")
+
+    library = candidates[0]
+    shim_directory = Path(tempfile.mkdtemp(prefix="marin-vllm-nvrtc-"))
+    (shim_directory / "libnvrtc.so").symlink_to(library)
+    for variable, directories in (
+        ("LIBRARY_PATH", (shim_directory,)),
+        ("LD_LIBRARY_PATH", (shim_directory, library.parent)),
+    ):
+        existing = os.environ.get(variable)
+        prefix = os.pathsep.join(str(directory) for directory in directories)
+        os.environ[variable] = f"{prefix}{os.pathsep}{existing}" if existing else prefix
+    return shim_directory
 
 
 @dataclass(frozen=True)
@@ -60,6 +101,24 @@ def installed_wheel_url_matches(direct_url: dict, expected_wheel_url: str) -> bo
     return unquote(installed_url_without_fragment) == unquote(expected_wheel_url)
 
 
+def _core_extension_module(distribution: importlib.metadata.Distribution) -> str:
+    """The dotted module name of vLLM's core compiled extension, read from the wheel's ``RECORD``.
+
+    Selecting the ``_C`` family by shape rather than a literal name keeps the verifier working across
+    the toolchain rename (``_C`` -> ``_C_stable_libtorch``) that broke a hardcoded check once.
+    """
+    stems = {
+        file.name.split(".", 1)[0]
+        for file in distribution.files or ()
+        if file.parts[:-1] == ("vllm",)
+        and file.suffix in (".so", ".pyd", ".py")
+        and (file.name.split(".", 1)[0] == "_C" or file.name.split(".", 1)[0].startswith("_C_"))
+    }
+    if len(stems) != 1:
+        raise RuntimeError(f"Expected exactly one vLLM core (_C) extension under vllm/, found {sorted(stems)}")
+    return f"vllm.{stems.pop()}"
+
+
 def main() -> None:
     expected = _WheelProvenance.from_json(sys.argv.pop(1))
     print(f"{_SELECTED_SENTINEL}{json.dumps(expected.record(), sort_keys=True)}", flush=True)
@@ -83,13 +142,21 @@ def main() -> None:
             f"targets {expected.sm_targets}"
         )
 
-    vllm_extension = importlib.import_module("vllm._C")
+    distribution_root = Path(distribution.locate_file("")).resolve()
+    extension_module = _core_extension_module(distribution)
+    vllm_extension = importlib.import_module(extension_module)
     extension_path = vllm_extension.__file__
     assert extension_path is not None
     resolved_extension_path = Path(extension_path).resolve()
-    distribution_root = Path(distribution.locate_file("")).resolve()
     if not resolved_extension_path.is_relative_to(distribution_root):
-        raise RuntimeError(f"vllm._C loaded outside the verified distribution: {resolved_extension_path}")
+        raise RuntimeError(f"{extension_module} loaded outside the verified distribution: {resolved_extension_path}")
+
+    try:
+        nvrtc_distribution = importlib.metadata.distribution("nvidia-cuda-nvrtc")
+    except importlib.metadata.PackageNotFoundError:
+        pass
+    else:
+        configure_nvrtc_linker_path(nvrtc_distribution)
 
     provenance = {
         **expected.record(),

@@ -439,7 +439,7 @@ def reassemble_messages(config: ReassembleConfig) -> None:
     Drops intermediate columns (prompt, generated_text) from the output.
     """
     from zephyr.dataset import Dataset
-    from zephyr.execution import ZephyrContext
+    from zephyr.context import ZephyrContext
     from zephyr.readers import load_jsonl
 
     def _reassemble_record(record: dict) -> dict:

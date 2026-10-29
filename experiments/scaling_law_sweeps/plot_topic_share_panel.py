@@ -30,7 +30,7 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt
 import seaborn as sns
 from matplotlib.patches import Patch
-from rigging.filesystem import filesystem
+from rigging.filesystem.factory import filesystem
 
 from experiments.scaling_law_sweeps.plot_loss_vs_tokens_by_size import crop_pdf_to_ink
 

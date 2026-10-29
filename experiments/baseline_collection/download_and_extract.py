@@ -183,7 +183,7 @@ class DownloadAndExtractConfig:
 
 def _resolve_output_path(config: DownloadAndExtractConfig) -> str:
     """Determine output path based on where the worker is running."""
-    from rigging.filesystem import marin_prefix
+    from rigging.filesystem.cluster_config import marin_prefix
 
     prefix = marin_prefix()
     return f"{prefix}/{config.output_subdir}"
@@ -191,7 +191,7 @@ def _resolve_output_path(config: DownloadAndExtractConfig) -> str:
 
 def _resolve_model_name(config: DownloadAndExtractConfig) -> str:
     """Pick the model weights copy local to this worker's region."""
-    from rigging.filesystem import marin_region
+    from rigging.filesystem.cluster_config import marin_region
 
     region = marin_region()
     if region and region in config.model_name_by_region:
@@ -465,7 +465,7 @@ def run_download_and_extract(config: DownloadAndExtractConfig) -> None:
     """
     from fray.types import ResourceConfig, TpuConfig
     from zephyr.dataset import Dataset
-    from zephyr.execution import ZephyrContext
+    from zephyr.context import ZephyrContext
 
     warc_paths = _load_manifest(config.warc_manifest_path)
     logger.info("Loaded %d WARC paths from %s", len(warc_paths), config.warc_manifest_path)

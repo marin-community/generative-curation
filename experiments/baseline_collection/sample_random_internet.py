@@ -30,7 +30,7 @@ import fsspec
 import pyarrow.parquet as pq
 from fray.types import ResourceConfig
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 
 from experiments.baseline_collection.build_devset import _domain_register
 from experiments.baseline_collection.build_relabel_interface import _readable_text

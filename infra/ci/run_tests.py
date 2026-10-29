@@ -7,7 +7,8 @@ changes from the branch point with main. Selected paths share one synced
 workspace environment. When Haliax and other packages are selected together,
 the runner gives Haliax one eight-device worker and runs the remaining workers
 concurrently with the normal one-device topology. Dedicated accelerator and
-browser suites remain delegated to CI.
+browser suites remain delegated to CI. Harbor's offline runtime runs separately
+in its own frozen environment.
 
 Usage:
     uv run --no-project infra/ci/run_tests.py
@@ -16,6 +17,7 @@ Usage:
 """
 
 import argparse
+import ast
 import os
 import shlex
 import subprocess
@@ -26,12 +28,16 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from infra.ci.run_harbor_tests import run_harbor_tests
 from infra.ci.select_tests import BROAD_TRIGGER_REASON, RUST_SETUP_TAG, SelectionResult, select_local_tests
 
 DEFAULT_BASE_REFS: tuple[str, ...] = ("origin/HEAD", "origin/main", "main")
 LOCAL_SAFE_MARKERS = (
     "not slow and not integration and not data_integration and not cluster "
     "and not requires_cluster and not docker and not manual and not torch"
+)
+LOCAL_EXCLUDED_MODULE_MARKERS = frozenset(
+    {"slow", "integration", "data_integration", "cluster", "requires_cluster", "docker", "manual", "torch"}
 )
 MAX_DISPLAYED_TEST_PATHS = 5
 HALIAX_CPU_DEVICE_COUNT = 8
@@ -84,6 +90,49 @@ class PytestLane:
     invocation: PytestInvocation
     workers: int
     jax_cpu_devices: int
+
+
+def _module_pytest_markers(path: Path) -> frozenset[str]:
+    """Return statically declared module-level ``pytestmark`` names."""
+    tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"), filename=str(path))
+    markers: set[str] = set()
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or not any(
+            isinstance(target, ast.Name) and target.id == "pytestmark" for target in node.targets
+        ):
+            continue
+        for child in ast.walk(node.value):
+            if (
+                isinstance(child, ast.Attribute)
+                and isinstance(child.value, ast.Attribute)
+                and isinstance(child.value.value, ast.Name)
+                and child.value.value.id == "pytest"
+                and child.value.attr == "mark"
+            ):
+                markers.add(child.attr)
+    return frozenset(markers)
+
+
+def omit_locally_excluded_modules(invocation: PytestInvocation | None, repo_root: Path) -> PytestInvocation | None:
+    """Drop files whose module marker makes every test ineligible for the safe lane."""
+    if invocation is None:
+        return None
+
+    packages = []
+    for package in invocation.packages:
+        paths = tuple(
+            path
+            for path in package.test_paths
+            if not (
+                (candidate := repo_root / path).is_file()
+                and _module_pytest_markers(candidate) & LOCAL_EXCLUDED_MODULE_MARKERS
+            )
+        )
+        if paths:
+            packages.append(replace(package, test_paths=paths))
+    if not packages:
+        return None
+    return replace(invocation, packages=tuple(packages))
 
 
 def _run_git(args: list[str], repo_root: Path) -> subprocess.CompletedProcess[str]:
@@ -299,6 +348,11 @@ def _print_plan(
     show_commands: bool,
 ) -> None:
     packages = invocation.packages if invocation is not None else ()
+    if "harbor-unit" in selection.suites:
+        print("Selected Harbor's isolated offline runtime suite.")
+        if show_commands:
+            print(f"  {shlex.join(('uv', 'run', '--no-project', 'infra/ci/run_harbor_tests.py', *extra_args))}")
+    ci_suites = [suite for suite in selection.suites if suite != "harbor-unit"]
     if selection.reason == BROAD_TRIGGER_REASON:
         print(
             f"The {len(diff.changed_files)} changed files include shared test-environment configuration "
@@ -306,8 +360,8 @@ def _print_plan(
         )
         if show_commands:
             print(f"  {shlex.join(top_level_pytest_command(extra_args))}")
-        if selection.suites:
-            print(f"Dedicated CI suites not run locally: {', '.join(selection.suites)}")
+        if ci_suites:
+            print(f"Dedicated CI suites not run locally: {', '.join(ci_suites)}")
         return
 
     print(
@@ -330,8 +384,8 @@ def _print_plan(
         for lane in lanes:
             label = f"{lane.label}: " if len(lanes) > 1 else ""
             print(f"  {label}{pytest_command_preview(lane, extra_args, no_sync=len(lanes) > 1)}")
-    if selection.suites:
-        print(f"Dedicated CI suites not run locally: {', '.join(selection.suites)}")
+    if ci_suites:
+        print(f"Dedicated CI suites not run locally: {', '.join(ci_suites)}")
 
 
 def run(argv: list[str] | None = None) -> int:
@@ -353,7 +407,7 @@ def run(argv: list[str] | None = None) -> int:
         base_ref = args.base_ref or default_base_ref(repo_root)
         diff = worktree_diff(base_ref, repo_root)
         selection = select_local_tests(list(diff.changed_files), repo_root)
-        invocation = local_invocation(selection)
+        invocation = omit_locally_excluded_modules(local_invocation(selection), repo_root)
     except LocalTestError as error:
         parser.error(str(error))
 
@@ -362,7 +416,16 @@ def run(argv: list[str] | None = None) -> int:
 
     extra_args = tuple(args.pytest_args[1:] if args.pytest_args[:1] == ["--"] else args.pytest_args)
     _print_plan(diff, selection, invocation, extra_args, repo_root, args.workers, show_commands=True)
-    if invocation is None or args.dry_run:
+    if args.dry_run:
+        return 0
+
+    if "harbor-unit" in selection.suites:
+        print("\n==> Harbor (isolated offline runtime)", flush=True)
+        status = run_harbor_tests(repo_root, extra_args)
+        if status:
+            return status
+
+    if invocation is None:
         return 0
 
     if selection.reason == BROAD_TRIGGER_REASON:

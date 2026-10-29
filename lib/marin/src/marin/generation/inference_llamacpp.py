@@ -445,7 +445,7 @@ def run_inference_llamacpp(config: LlamaCppInferenceConfig) -> None:
     Resolves input files, pre-counts records for shard sizing, builds a Zephyr
     pipeline with resharding, and executes with CPU-provisioned workers.
     """
-    from fray.v2 import ResourceConfig
+    from fray.types import ResourceConfig
     from zephyr import Dataset, ZephyrContext, load_file, load_jsonl
 
     if config.input_format == "parquet":

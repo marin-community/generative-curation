@@ -31,7 +31,7 @@ from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import TrainerConfig
 from marin.execution.remote import remote
 from marin.training.training import TrainClassifierOnPodConfig, run_levanter_train_classifier
-from rigging.filesystem import region_from_prefix
+from rigging.filesystem.cluster_config import region_from_prefix
 
 
 def assert_data_in_region(paths: dict[str, str], region: str) -> None:

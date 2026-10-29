@@ -282,7 +282,7 @@ def _list_steal_claims(warc_dir: str) -> set[int]:
 
 def _batch_exists_any_region(warc_hash: str, batch_idx: int, output_subdir: str) -> bool:
     """Check if a specific batch file exists in any regional bucket."""
-    from rigging.filesystem import data_config
+    from rigging.filesystem.cluster_config import data_config
 
     REGION_TO_DATA_BUCKET = {r: s.name for r, s in data_config().region_buckets.items()}
 
@@ -545,7 +545,7 @@ def _find_completed_batches_all_regions(warc_hash: str, output_subdir: str) -> s
     Enables cross-region resume: Job A writes batches 0-20 in us-central1,
     gets preempted. Job B picks up in eu-west4 and skips batches 0-20.
     """
-    from rigging.filesystem import data_config
+    from rigging.filesystem.cluster_config import data_config
 
     REGION_TO_DATA_BUCKET = {r: s.name for r, s in data_config().region_buckets.items()}
 
@@ -566,7 +566,7 @@ def _is_warc_done(warc_dir: str) -> bool:
 
 def _is_warc_done_any_region(warc_hash: str, output_subdir: str) -> bool:
     """Check if a WARC is done in ANY regional bucket."""
-    from rigging.filesystem import data_config
+    from rigging.filesystem.cluster_config import data_config
 
     REGION_TO_DATA_BUCKET = {r: s.name for r, s in data_config().region_buckets.items()}
 
@@ -588,7 +588,7 @@ def _is_warc_claimed_any_region(warc_hash: str, output_subdir: str, stale_hours:
     ``stale_hours`` are ignored (the claiming job probably died without
     finishing or releasing the claim).
     """
-    from rigging.filesystem import data_config
+    from rigging.filesystem.cluster_config import data_config
 
     REGION_TO_DATA_BUCKET = {r: s.name for r, s in data_config().region_buckets.items()}
 
@@ -783,7 +783,7 @@ def _should_yield_to_older_claim(
 
     Stale claims (>stale_hours old) are always ignored.
     """
-    from rigging.filesystem import data_config
+    from rigging.filesystem.cluster_config import data_config
 
     REGION_TO_DATA_BUCKET = {r: s.name for r, s in data_config().region_buckets.items()}
 
@@ -850,7 +850,7 @@ def _count_records_in_all_batches(warc_hash: str, output_subdir: str) -> int:
     written before the fix), it's simply not counted. Avoids expensive cross-region
     decompression. The count will be accurate once all legacy batches drain.
     """
-    from rigging.filesystem import data_config
+    from rigging.filesystem.cluster_config import data_config
 
     REGION_TO_DATA_BUCKET = {r: s.name for r, s in data_config().region_buckets.items()}
 
@@ -1424,7 +1424,7 @@ def main():
     logger.info("Registry prefix: %s", registry_prefix)
 
     # Resolve output path from runtime region
-    from rigging.filesystem import marin_prefix
+    from rigging.filesystem.cluster_config import marin_prefix
 
     output_dir = f"{marin_prefix()}/{output_subdir}"
     logger.info("Output dir: %s", output_dir)

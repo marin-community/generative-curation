@@ -1,32 +1,32 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Find duplicates inside a materialized fuzzy-duplicate candidate cluster.
+"""Reproduce the hero duplicate rule used by v11-c075-restored.
 
-The shipped verifier compares each cluster member with at most two
-representatives, so roughly half the removals its own rule authorizes are never
-found. Given the cluster text grouped in one place, the whole cluster can be
-solved instead of sampled.
+Reference run: https://github.com/marin-community/marin/pull/8405
 
-A document is a duplicate when a *longer* surviving document already holds its
-content. Containment of word n-grams measures that directly, and the direction
-matters: a symmetric score such as Jaccard calls two documents duplicates when
-each holds text the other lacks, and removing either loses information.
+The solver processes documents in descending character count. Input order
+resolves equal lengths in that processing order. A surviving representative must meet the
+directional word n-gram containment threshold to remove a member.
 
-Cluster sizes are heavily skewed. Small clusters take an exact all-pairs scan.
-Large ones generate candidate pairs from a banded bottom-k sketch of the same
-n-gram sets, which needs no extra input and keeps the work near-linear.
+Small clusters compare each member with earlier survivors. Large clusters use
+a rare-n-gram index with limits on posting lists and candidate counts. These
+limits can miss duplicates within a cluster. The materializer can also split
+large components with a MinHash key, which can separate containment pairs.
+The production index includes member-only probes and applies its candidate cap
+before it excludes removed documents. These limits are part of its output rule.
+Common postings remain eligible when every posting exceeds the limit. Indexed
+candidate ties use NumPy selection order, which can change across NumPy versions.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 import dupekit
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
-# 64-bit hashes over a cluster of at most 100,000 documents collide with
-# negligible probability, so a hash set stands in for the n-gram set itself.
 _EMPTY = np.empty(0, dtype=np.uint64)
 
 
@@ -35,31 +35,22 @@ class ClusterDedupParams(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    rule_version: str = "containment_ngram3_v2"
+    rule_version: Literal["containment_ngram3_v2"] = "containment_ngram3_v2"
     ngram_size: int = Field(default=3, ge=1)
-    minimum_containment: float = Field(default=0.60, ge=0, le=1)
-    """Share of the member's n-grams the representative must already hold.
-
-    Calibrated against 312 blind-labeled candidate pairs, stratified over five
-    content types. A near-duplicate survives light editing -- a changed word, a
-    curly quote, reflowed markup -- but every such edit destroys the n-grams
-    that span it, so a threshold near 1.0 rejects genuine duplicates. Verified
-    duplicates sit at 0.62 to 0.81, while pairs that connected components merged
-    by transitive closure sit near 0. At 0.60 the rule keeps 87.7% of true
-    duplicates against 11.3% for a 1.0 threshold, and 1.5% of what it accepts is
-    a genuinely different document.
-    """
+    minimum_containment: float = Field(default=0.75, ge=0, le=1)
+    """Minimum fraction of member n-grams that a representative must contain."""
 
     exact_scan_maximum: int = Field(default=256, ge=2)
-    """Below this member count a cluster takes an exhaustive ordered-pair scan."""
+    """Clusters with at most this many members use an exact scan."""
 
     probe_ngrams: int = Field(default=32, ge=1)
     """How many of a member's rarest n-grams probe the inverted index."""
 
     maximum_posting_length: int = Field(default=512, ge=1)
-    """N-grams held by more documents than this are boilerplate and are skipped."""
+    """Preferred maximum posting size. If all exceed it, use all postings."""
 
     maximum_candidates: int = Field(default=32, ge=1)
+    """Candidate limit before the solver excludes removed representatives."""
 
 
 @dataclass(frozen=True)
@@ -73,36 +64,39 @@ class ClusterDocument:
 
 
 @dataclass(frozen=True)
-class PreparedDocument:
-    """N-gram hashes and the sizes the rule compares."""
-
+class _PreparedDocument:
     index: int
     chars: int
-    tokens: int
     ngrams: np.ndarray
-    text: str
-    """Kept so the token set can be built on demand.
-
-    Holding a frozenset of every document's words costs more than the n-gram
-    array it sits beside, and the zero-novel-token branch reads it for only the
-    few pairs that miss the containment threshold.
-    """
 
 
 @dataclass(frozen=True)
 class Removal:
-    """One duplicate decision."""
-
     member_index: int
     representative_index: int
     containment: float
     jaccard: float
     novel_tokens: int
     comparisons: int
+    """Comparisons for this member through its first accepted representative."""
+
+
+@dataclass(frozen=True)
+class CandidateDuplicate:
+    """One possible duplicate pair with its prepared n-gram hashes."""
+
+    member_index: int
+    representative_index: int
+    member_ngrams: np.ndarray
+    representative_ngrams: np.ndarray
 
 
 def ngram_hashes(text: str, ngram_size: int) -> np.ndarray:
-    """Sorted unique 64-bit hashes of the case-folded word n-grams."""
+    """Sorted unique 64-bit hashes of the case-folded word n-grams.
+
+    A 64-bit collision is unlikely for the bounded clusters this solver reads,
+    so the hash array stands in for the n-gram set.
+    """
     tokens = text.casefold().split()
     if not tokens:
         return _EMPTY
@@ -116,40 +110,30 @@ def ngram_hashes(text: str, ngram_size: int) -> np.ndarray:
     return np.unique(np.asarray(dupekit.hash_xxh3_64_batch(shingles), dtype=np.uint64))
 
 
-def prepare(documents: Sequence[ClusterDocument], params: ClusterDedupParams) -> list[PreparedDocument]:
-    """Prepare every member of one cluster."""
+def _prepare(documents: Sequence[str], params: ClusterDedupParams) -> list[_PreparedDocument]:
     prepared = []
     for index, document in enumerate(documents):
         prepared.append(
-            PreparedDocument(
+            _PreparedDocument(
                 index=index,
-                chars=len(document.text),
-                tokens=document.text.count(" ") + 1,
-                ngrams=ngram_hashes(document.text, params.ngram_size),
-                text=document.text,
+                chars=len(document),
+                ngrams=ngram_hashes(document, params.ngram_size),
             )
         )
     return prepared
 
 
-def novel_token_count(
-    member: PreparedDocument,
-    representative: PreparedDocument,
-    cache: dict[int, frozenset[str]] | None = None,
+def _novel_token_count(
+    member_index: int,
+    representative_index: int,
+    documents: Sequence[str],
+    cache: dict[int, frozenset[str]],
 ) -> int:
-    """Words of the member that the representative does not hold.
-
-    The caller passes a cache keyed by document index. Without one, a cluster
-    whose members each miss the containment threshold against many candidates
-    re-splits the same megabyte of text once per comparison, which is what
-    turns a large cluster into a straggler.
-    """
-    if cache is None:
-        cache = {}
-    for document in (member, representative):
-        if document.index not in cache:
-            cache[document.index] = frozenset(document.text.casefold().split())
-    return len(cache[member.index] - cache[representative.index])
+    """Words of the member that the representative does not hold."""
+    for index in (member_index, representative_index):
+        if index not in cache:
+            cache[index] = frozenset(documents[index].casefold().split())
+    return len(cache[member_index] - cache[representative_index])
 
 
 def _overlap(left: np.ndarray, right: np.ndarray) -> int:
@@ -168,18 +152,12 @@ class _NgramIndex:
     """Inverted index from n-gram hash to the documents that hold it."""
 
     values: np.ndarray
-    """Distinct n-gram hashes, ascending."""
-
     counts: np.ndarray
-    """How many documents hold each hash."""
-
     starts: np.ndarray
-    """Where each hash's document list begins in ``owners``."""
-
     owners: np.ndarray
 
 
-def _build_index(prepared: list[PreparedDocument]) -> _NgramIndex:
+def _build_index(prepared: list[_PreparedDocument]) -> _NgramIndex:
     sizes = np.fromiter((document.ngrams.size for document in prepared), dtype=np.int64, count=len(prepared))
     values = np.concatenate([document.ngrams for document in prepared]) if sizes.sum() else _EMPTY
     owners = np.repeat(np.arange(len(prepared), dtype=np.int32), sizes)
@@ -200,26 +178,15 @@ def _build_index(prepared: list[PreparedDocument]) -> _NgramIndex:
 
 
 def _index_candidates(
-    member: PreparedDocument,
+    member: _PreparedDocument,
     index: _NgramIndex,
     rank: np.ndarray,
     params: ClusterDedupParams,
 ) -> np.ndarray:
-    """Documents that share the member's rarest n-grams, best first.
-
-    Probing with the rarest n-grams is what keeps this near-linear. A member
-    whose containment clears the threshold shares almost every n-gram it has,
-    so each rare probe finds the representative with high probability, while a
-    common n-gram would return most of the cluster and carry no signal.
-    """
+    """Select candidates by shared probe count, as in the production rule."""
     if member.ngrams.size == 0:
         return np.empty(0, dtype=np.int32)
     position = np.searchsorted(index.values, member.ngrams)
-    position[position >= index.values.size] = index.values.size - 1
-    present = index.values[position] == member.ngrams
-    position = position[present]
-    if position.size == 0:
-        return np.empty(0, dtype=np.int32)
 
     counts = index.counts[position]
     usable = counts <= params.maximum_posting_length
@@ -230,93 +197,143 @@ def _index_candidates(
         position, counts = position[rarest], counts[rarest]
 
     total = int(counts.sum())
-    if total == 0:
-        return np.empty(0, dtype=np.int32)
     offsets = np.repeat(index.starts[position], counts)
     within = np.arange(total) - np.repeat(np.cumsum(counts) - counts, counts)
     owners = index.owners[offsets + within]
 
-    # Tally the probed documents only. Counting into an array the size of the
-    # cluster would cost one allocation per member, which is quadratic in the
-    # member count and stalls on a cluster of 100,000.
+    # Count only the probed documents to prevent a cluster-sized allocation
+    # for every member.
     distinct, shared = np.unique(owners, return_counts=True)
-    # Only a document that ranks ahead of the member -- longer, or equal and
-    # earlier -- can be its representative.
     ahead = rank[distinct] < rank[member.index]
     distinct, shared = distinct[ahead], shared[ahead]
     if distinct.size == 0:
         return np.empty(0, dtype=np.int32)
     if distinct.size > params.maximum_candidates:
-        best = np.argpartition(-shared, params.maximum_candidates - 1)[: params.maximum_candidates]
-        distinct, shared = distinct[best], shared[best]
+        strongest = np.argpartition(-shared, params.maximum_candidates - 1)[: params.maximum_candidates]
+        distinct, shared = distinct[strongest], shared[strongest]
     return distinct[np.argsort(-shared)].astype(np.int32)
 
 
-def _candidate_pairs(prepared: list[PreparedDocument], params: ClusterDedupParams) -> dict[int, list[int]]:
-    """Map each member to the representatives worth an exact comparison.
-
-    A representative must be at least as long as the member, which is the
-    direction the rule accepts, so only earlier-ranked documents ever appear.
-    """
-    order = sorted(range(len(prepared)), key=lambda index: (-prepared[index].chars, index))
-    if len(prepared) <= params.exact_scan_maximum:
-        rank = {index: position for position, index in enumerate(order)}
-        return {index: [other for other in order if rank[other] < rank[index]] for index in order}
-
-    rank = np.empty(len(prepared), dtype=np.int64)
-    for position, index in enumerate(order):
-        rank[index] = position
-    ngram_index = _build_index(prepared)
-    return {index: _index_candidates(prepared[index], ngram_index, rank, params).tolist() for index in order}
-
-
-def find_duplicates(
-    documents: Sequence[ClusterDocument],
+def find_candidate_duplicates(
+    documents: Sequence[str],
     params: ClusterDedupParams,
-    prepared: list[PreparedDocument] | None = None,
-) -> list[Removal]:
-    """Solve one cluster: every member that a longer survivor already holds.
+) -> Iterator[tuple[CandidateDuplicate, ...]]:
+    """Find possible representative pairs for each member.
 
-    Walks members from the longest, so a representative is always decided
-    before the documents it can absorb, and a removed document never becomes
-    the representative of another.
+    Representatives have at least as many characters as their members.
+    Input order resolves equal-length processing ties. Indexed candidates use
+    shared probe counts, including NumPy tie order, to order representatives.
+
+    Args:
+        documents: Text for each cluster member.
+        params: Duplicate-rule thresholds and work bounds.
+
+    Yields:
+        One tuple for each member that has possible representatives. Each tuple
+        has the representatives in comparison order.
     """
-    prepared = prepared if prepared is not None else prepare(documents, params)
-    candidates = _candidate_pairs(prepared, params)
+    prepared = _prepare(documents, params)
     order = sorted(range(len(prepared)), key=lambda index: (-prepared[index].chars, index))
+    rank = np.empty(len(prepared), dtype=np.int64)
+    rank[order] = np.arange(len(order))
+    ngram_index = _build_index(prepared) if len(prepared) > params.exact_scan_maximum else None
 
-    removed: set[int] = set()
-    removals: list[Removal] = []
-    token_cache: dict[int, frozenset[str]] = {}
-    for member in order:
-        best: Removal | None = None
-        comparisons = 0
+    for position, member in enumerate(order):
         member_prepared = prepared[member]
         if member_prepared.ngrams.size == 0:
             continue
-        for representative in candidates.get(member, ()):
-            if representative in removed:
-                continue
+        candidates = (
+            order[:position]
+            if ngram_index is None
+            else _index_candidates(member_prepared, ngram_index, rank, params).tolist()
+        )
+        candidate_duplicates: list[CandidateDuplicate] = []
+        for representative in candidates:
             other = prepared[representative]
-            if member_prepared.chars > other.chars:
+            candidate_duplicates.append(
+                CandidateDuplicate(
+                    member_index=member,
+                    representative_index=representative,
+                    member_ngrams=member_prepared.ngrams,
+                    representative_ngrams=other.ngrams,
+                )
+            )
+        if candidate_duplicates:
+            yield tuple(candidate_duplicates)
+
+
+def resolve_duplicate_clusters(
+    documents: Sequence[str],
+    candidate_groups: Iterable[Sequence[CandidateDuplicate]],
+    params: ClusterDedupParams,
+) -> list[Removal]:
+    """Select cluster representatives from scored candidate groups.
+
+    Args:
+        documents: Text for each cluster member.
+        candidate_groups: Groups in member processing order. Each group holds
+            one member's candidates in representative comparison order.
+        params: Duplicate-rule thresholds and work bounds.
+
+    Returns:
+        The removed members and their selected representatives.
+    """
+    removed = np.zeros(len(documents), dtype=bool)
+    removals: list[Removal] = []
+    token_cache: dict[int, frozenset[str]] = {}
+    order = sorted(range(len(documents)), key=lambda index: (-len(documents[index]), index))
+    rank = np.empty(len(documents), dtype=np.int64)
+    rank[order] = np.arange(len(order))
+    previous_member_rank = -1
+    for candidates in candidate_groups:
+        if not candidates:
+            raise ValueError("Candidate groups must not be empty")
+        member_index = candidates[0].member_index
+        member_rank = rank[member_index]
+        if member_rank <= previous_member_rank:
+            raise ValueError("Candidate groups must follow member processing order")
+        previous_member_rank = member_rank
+
+        comparisons = 0
+        for candidate in candidates:
+            if candidate.member_index != member_index:
+                raise ValueError("A candidate group must contain one member")
+            if rank[candidate.representative_index] >= member_rank:
+                raise ValueError("A representative must occur before its member")
+            if removed[candidate.representative_index]:
                 continue
             comparisons += 1
-            shared = _overlap(member_prepared.ngrams, other.ngrams)
-            containment = shared / member_prepared.ngrams.size
+            shared = _overlap(candidate.member_ngrams, candidate.representative_ngrams)
+            containment = shared / candidate.member_ngrams.size
             if containment < params.minimum_containment:
                 continue
-            novel_tokens = novel_token_count(member_prepared, other, token_cache)
-            union = member_prepared.ngrams.size + other.ngrams.size - shared
-            best = Removal(
-                member_index=member,
-                representative_index=representative,
-                containment=containment,
-                jaccard=shared / union if union else 1.0,
-                novel_tokens=novel_tokens,
-                comparisons=comparisons,
+            union = candidate.member_ngrams.size + candidate.representative_ngrams.size - shared
+            removed[candidate.member_index] = True
+            removals.append(
+                Removal(
+                    member_index=candidate.member_index,
+                    representative_index=candidate.representative_index,
+                    containment=containment,
+                    jaccard=shared / union if union else 1.0,
+                    novel_tokens=_novel_token_count(
+                        candidate.member_index,
+                        candidate.representative_index,
+                        documents,
+                        token_cache,
+                    ),
+                    comparisons=comparisons,
+                )
             )
             break
-        if best is not None:
-            removed.add(member)
-            removals.append(best)
     return removals
+
+
+def find_duplicates(documents: Sequence[ClusterDocument], params: ClusterDedupParams) -> list[Removal]:
+    """Solve one cluster: every member that a longer survivor already holds.
+
+    Members are walked from the longest, so a representative is always decided
+    before the documents it can absorb, and a removed document never becomes the
+    representative of another.
+    """
+    texts = [document.text for document in documents]
+    return resolve_duplicate_clusters(texts, find_candidate_duplicates(texts, params), params)

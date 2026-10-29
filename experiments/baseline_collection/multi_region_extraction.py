@@ -52,7 +52,9 @@ import time
 from dataclasses import dataclass, field
 
 from iris.rpc import job_pb2
-from rigging.filesystem import REGION_TO_DATA_BUCKET
+from rigging.filesystem.cluster_config import data_config
+
+REGION_TO_DATA_BUCKET = {region: spec.name for region, spec in data_config().region_buckets.items()}
 
 from experiments.baseline_collection.download_warcs import (
     _load_manifest,

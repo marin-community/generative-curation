@@ -30,7 +30,7 @@ from collections import Counter, defaultdict
 
 from fray.types import ResourceConfig
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 
 from experiments.baseline_collection.keyword_corpus_scan import (
     _TOKEN_RE,
@@ -60,7 +60,7 @@ _AUTO: dict | None = None
 def _ensure() -> None:
     global _EXAMPLES, _KW2EX, _AUTO
     if _EXAMPLES is None:
-        from zephyr.execution import zephyr_worker_ctx
+        from zephyr.worker_context import zephyr_worker_ctx
 
         data = zephyr_worker_ctx().get_shared(SHARED_KEY)
         _EXAMPLES = data["examples"]

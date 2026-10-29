@@ -109,7 +109,7 @@ def _gcs_read(path: str) -> bytes | None:
             return None
     try:
         # Lazy import: rigging is available on v5p-8/v4-8 eval workers but not always on smaller pools.
-        from rigging.filesystem import filesystem as marin_filesystem
+        from rigging.filesystem.factory import filesystem as marin_filesystem
 
         with marin_filesystem("gcs").open(path, "rb") as f:
             return f.read()
@@ -122,7 +122,7 @@ def _gcs_write(path: str, content: bytes) -> None:
         with open(path, "wb") as f:
             f.write(content)
         return
-    from rigging.filesystem import filesystem as marin_filesystem
+    from rigging.filesystem.factory import filesystem as marin_filesystem
 
     with marin_filesystem("gcs").open(path, "wb") as f:
         f.write(content)

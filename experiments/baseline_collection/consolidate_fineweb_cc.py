@@ -38,7 +38,7 @@ from collections.abc import Iterator
 import fsspec
 from fray.types import ResourceConfig
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 from zephyr.readers import load_jsonl
 
 logger = logging.getLogger(__name__)

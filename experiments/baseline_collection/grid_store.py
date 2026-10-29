@@ -9,7 +9,7 @@ the opposite layout — each ``(topic, quality)`` cell as its own contiguous cac
 because Levanter's ``DatasetComponent`` has no notion of a row range or filter, so
 a cell it can weight has to be a cache of its own.
 
-Regrouping is what :mod:`experiments.datakit.store.datakit_store` does, and this
+Regrouping is what :mod:`experiments.datakit.store.shuffle_store` does, and this
 module is only the wiring: it points the store at this project's three
 co-partitioned tables and at the per-cell token counts already measured during the
 merge. Nothing here reorders tokens or splits documents — a document moves from
@@ -49,7 +49,7 @@ from experiments.baseline_collection.grid_corpora import (
 )
 from experiments.baseline_collection.grid_tokenize import DEFAULT_TOKENIZER, TOKENIZE_ROOT, tokenize_dir
 from experiments.datakit.cluster.quality.fast_transformer.artifact import BUCKET_EDGES
-from experiments.datakit.store.datakit_store import build_clustered_store
+from experiments.datakit.store.shuffle_store import build_clustered_store
 from experiments.datakit.store.store_compat import (
     AssignmentAttrData,
     QualityScores,

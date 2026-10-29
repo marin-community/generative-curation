@@ -129,7 +129,7 @@ def main() -> None:
         return
 
     # --- Engine setup (mirrors run_extract_standalone.main) ---
-    from rigging.filesystem import marin_prefix
+    from rigging.filesystem.cluster_config import marin_prefix
 
     model_name = args.model or f"{marin_prefix()}/checkpoints/qwen3-8b-rephraser-sft-v4-193d7b/hf/step-1318"
     marin_pfx = os.environ.get("MARIN_PREFIX")

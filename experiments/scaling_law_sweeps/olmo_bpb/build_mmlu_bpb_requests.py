@@ -252,7 +252,7 @@ def build_all(output_dir: str, *, dataset_path: str, subjects: tuple[str, ...], 
 
 def upload(local_dir: str, gcs_root: str) -> int:
     """Upload only ``oe_eval_tasks/`` under ``local_dir`` into ``gcs_root``."""
-    from rigging.filesystem import filesystem
+    from rigging.filesystem.factory import filesystem
 
     fs = filesystem("gcs")
     dest = gcs_root.rstrip("/")

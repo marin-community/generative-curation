@@ -32,7 +32,7 @@ import tempfile
 
 from fray.types import ResourceConfig
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 
 from experiments.scaling_law_sweeps.bootstrap_optionB_lib import (
     N_RESTARTS_DEFAULT,

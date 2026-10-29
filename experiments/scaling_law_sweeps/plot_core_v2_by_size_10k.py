@@ -274,7 +274,7 @@ def _params_label(hidden_dim: int, total_params: int) -> str:
 
 def _open_gcs(path: str):
     """Open a gs:// object for reading via rigging's cached GCS filesystem."""
-    from rigging.filesystem import filesystem
+    from rigging.filesystem.factory import filesystem
 
     return filesystem("gcs").open(path)
 
@@ -297,7 +297,7 @@ def _load_records(
     families reuse the 10k palette. Both default to the 10k behaviour (no filter,
     no aliasing).
     """
-    from rigging.filesystem import filesystem
+    from rigging.filesystem.factory import filesystem
 
     alias = alias or {}
     fs = filesystem("gcs")

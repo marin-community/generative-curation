@@ -104,7 +104,7 @@ class BpbRecord:
 
 
 def _open_gcs(path: str):
-    from rigging.filesystem import filesystem
+    from rigging.filesystem.factory import filesystem
 
     return filesystem("gcs").open(path if path.startswith("gs://") else "gs://" + path)
 
@@ -147,7 +147,7 @@ EXCLUDED_RUN_STEMS = {
 
 def _load_records(include_methods: set[str] | None) -> list[BpbRecord]:
     """Scan every region's bpb results, join tokens by run stem, return records."""
-    from rigging.filesystem import filesystem
+    from rigging.filesystem.factory import filesystem
 
     fs = filesystem("gcs")
     result_paths: list[str] = []

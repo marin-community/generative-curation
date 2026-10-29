@@ -41,8 +41,8 @@ import logging
 import os
 
 from huggingface_hub import CommitOperationAdd
-from marin.export.hf_upload import _wrap_in_buffered_base, retrying_create_commit
-from rigging.filesystem import url_to_fs
+from experiments.baseline_collection.hf_upload import _wrap_in_buffered_base, retrying_create_commit
+from rigging.filesystem.factory import url_to_fs
 
 COMMIT_BATCH_BYTES = 1 << 30  # 1 GiB of shards per HF commit
 

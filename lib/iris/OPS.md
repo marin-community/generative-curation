@@ -54,8 +54,7 @@ iris cluster dashboard-proxy        # local proxy to remote controller (no tunne
 
 ### Controller Restart
 
-For a rollout across more than one cluster, use
-[the `deploy-iris-controllers` skill](../../.agents/skills/deploy-iris-controllers/SKILL.md).
+For a rollout across more than one cluster, use the `use-iris` skill.
 It fixes the order (`marin-dev`, `marin`, then CoreWeave smallest first), puts a
 human gate on every step, and drives `scripts/iris/rollout_controllers.py` for
 the credential preflight, the before/after snapshots, the 5-minute watch, and a
@@ -64,20 +63,55 @@ one-job smoke test.
 `iris cluster controller restart` restarts the controller only (seconds of downtime, workers unaffected).
 `iris cluster restart` tears down **everything** — controller + all workers. All jobs die. **Never run the full `iris cluster restart` without explicit user approval.**
 
+Run controller lifecycle commands with the `controller` extra, which supplies
+the Kubernetes client used by CoreWeave prerequisite checks:
+
+```bash
+uv run --package marin-iris --extra controller iris \
+  --cluster=<name> cluster controller restart
+```
+
+The base `uv run iris` environment omits this dependency and can report every
+CoreWeave prerequisite as missing even when the objects exist.
+
+Tracked configs may use `principal:` references in role, admission, and budget
+policy. The `marin` Pulumi stack publishes their private directory from
+`iam_data.yaml`; apply the reviewed IAM stack before deploying those configs.
+Start and restart read the directory during preflight, before building images
+or stopping a controller. Controllers resolve identities at startup before
+checkpoint or database changes. GCP loads the Secret Manager reference at
+runtime; CoreWeave projects the directory through the controller-only
+`iris-controller-secrets` read-only volume. ConfigMaps and bootstrap configs retain IDs.
+Ordinary clients use the tracked config and do not read the directory.
+See [cluster configs](config/README.md).
+
 Workflow: confirm the tree holds exactly the code to ship (`git status`, `git log -1`) -> capture baseline (`iris cluster status`) -> restart -> verify.
 
-The restart preflight resolves operator-side controller secrets before taking a checkpoint, building images, or writing a rollout record. CoreWeave keeps the resolved signing key in memory and uses that value when it projects `iris-controller-env`. A missing Secret Manager dependency or inaccessible secret leaves the running controller and rollout record unchanged.
+The restart preflight resolves operator-side controller secrets before taking a checkpoint, building images, or writing a rollout record. CoreWeave keeps the resolved signing key and principal directory in memory and projects those values through the controller-only `iris-controller-secrets` volume. A missing Secret Manager dependency, inaccessible secret, or unresolved principal leaves the running controller and rollout record unchanged.
 
 `iris cluster controller serve --dry-run` is not a restart-validation step: it boots a full local controller that serves until killed (task dispatch, VM changes, and checkpoint writes suppressed) for interactive state inspection — e.g. replaying a checkpoint to debug scheduling. Rely on the unit suite / CI on the tree as the pre-restart gate.
 
-If checkpoint times out: `iris cluster controller restart --skip-checkpoint` (restores from last periodic checkpoint; some recent state may be lost).
+If checkpoint times out, inspect controller logs for completed uploads and
+thread stacks for ongoing SQLite copies before retrying. The RPC
+timeout does not cancel the server-side copy, so retries can leave concurrent
+backups running. SQLite backups pin a read snapshot across page batches to
+avoid restarting under concurrent writes. Without that snapshot, sustained
+writes can prevent the copy from finishing. The read snapshot permits
+writes but delays WAL reclamation until the copy completes.
+
+`iris cluster controller restart --skip-checkpoint` bypasses the pre-restart
+backup. It can lose recent state if startup restores an older checkpoint.
+CoreWeave controllers using node-local storage can move nodes on restart; see
+[controller storage and placement](docs/coreweave.md#controller-state) before
+relying on the local DB.
 
 **Restart builds and deploys your local working tree.** `iris cluster controller restart` builds the images required by the configured runtime from your **current checkout — HEAD plus any staged/unstaged changes** (`get_git_sha()` is a tree-content hash), pushes them, pins the deploy to `:<hash>` in memory, and restarts the container in place. So the restart ships whatever code is in your tree; there is no separate image-rebuild step. To deploy a merged controller fix: update your checkout (`git pull`, or check out the fix) **then** restart — restarting from a stale checkout ships that stale code. Always confirm the controller is running the `:<git-short-hash>` you expect (`iris cluster status`), not just that it came back up; a stale-checkout deploy once cost ~5 red-canary days ([incident record](https://echo.oa.dev/wiki/14)).
 
 Restarts default to the fast Rust profile, which skips LTO and reduces native link time. Kubernetes clusters build the controller and task images for amd64+arm64 because task Pods run the controller image as the log-shipper sidecar; they skip the unused worker image. VM clusters build amd64 controller, worker, and task images. `--image-platform` overrides only the task image, for example when a Kubernetes dev cluster has amd64 nodes only:
 
 ```bash
-iris --config path/to/dev.yaml cluster controller restart \
+uv run --package marin-iris --extra controller iris \
+  --config path/to/dev.yaml cluster controller restart \
   --image-platform linux/amd64
 ```
 
@@ -94,7 +128,8 @@ Pass `--cargo-profile release` for an LTO build. Keep the default task image pla
 **Roll back the last deploy.** `iris cluster controller restart --rollback` reads `rollout-record.json`, then redeploys the previous image and restores its pre-deploy checkpoint — no coordinates to look up. Run it while the controller is still reachable so it takes the in-place path.
 
 ```bash
-iris --cluster=marin cluster controller restart --rollback
+uv run --package marin-iris --extra controller iris \
+  --cluster=marin cluster controller restart --rollback
 ```
 
 **Why it restores a checkpoint, not just the old image.** A restart runs forward-only migrations in place on the on-VM state DB (`schema_migrations` tracks applied stems; there is no down-migration), and some are destructive — e.g. `0039_drop_api_keys`, `0040_drop_users`. Redeploying the old image alone would leave it loading a schema it does not understand, hitting missing-table errors at runtime. So a correct rollback must **also restore the pre-deploy (pre-migration) checkpoint** — the one taken while the old code was still running. `--rollback` does both from the record: it writes `rollback_requested` and restarts the previous image; on boot the controller restores that checkpoint over its migrated local DB, then marks the record `rolled_back`. That consume-once step is a one-shot — a later crash or VM reboot reuses the restored DB instead of rewinding to the checkpoint again.
@@ -159,21 +194,38 @@ curl -sf http://localhost:10000/health && echo " controller healthy"
 ## Job Management
 
 ```bash
-iris job run -- python train.py         # submit + stream logs
-iris job list --state running           # filter by state
-iris job logs /user/job-name -f         # follow job + child logs
-iris job stop /user/job-name            # exact job name + its children
-iris job stop --prefix /user/job-prefix # all jobs with this ID prefix
-iris job summary /user/job-name         # per-task state, exit, duration, peak memory
+iris job run -- python train.py           # submit + stream logs
+iris job list --state running             # filter by state
+iris job logs /user/job-name -f           # follow job + child logs
+iris job cancel /user/job-name            # exact job name + its children
+iris job complete /user/job-name          # mark unfinished descendants successful, then stop them
+iris job cancel --prefix /user/job-prefix # all jobs with this ID prefix
+iris job describe /user/job-name          # per-task state, exit, duration, peak memory
 ```
 
-The subcommands are `list` and `summary`. There is no `job ls` and no `job info`.
+The workload command hierarchy is:
+
+| Resource | Inspection | Actions |
+| --- | --- | --- |
+| Job | `list`, `describe`, `logs`, `wait` | `run`, `cancel`, `complete` |
+| Task | `list`, `describe`, `events`, `logs`, `wait` | `exec`, `profile`, `preempt`, `fail` |
+| Attempt | `describe`, `events`, `logs`, `wait` | `profile`, `preempt`, `fail` |
+
+All three workload `logs` commands accept the same filters and `--follow`. Use
+`job logs` for the aggregate, `task logs` across a Task's Attempts, and
+`attempt logs` for one numbered Attempt. `process logs` is reserved for
+controller, worker, and task-runtime diagnostics.
+
+Task actions without an attempt suffix target the current attempt. Attempt actions
+require `/user/job/task:attempt` and are accepted only while that attempt is still
+current. `exec` remains a Task action because its request identifies a Task rather
+than a numbered Attempt.
 
 `job logs` returns the last 1000 lines by default. A multi-rank gang emits that
 many in seconds, so a grep for anything earlier in the run comes back empty:
 
 ```bash
-iris job logs /user/job/child --max-lines 400000 --no-tail | grep "Saving checkpoint"
+iris job logs /user/job/child --max-lines 400000 --no-tail --substring "Saving checkpoint"
 ```
 
 ### Submitting a GPU gang from a workstation
@@ -188,7 +240,7 @@ uv run iris --config lib/iris/config/marin.yaml job run --no-wait \
   --enable-extra-resources --target-cluster cw-us-east-08a --priority interactive \
   --cpu 2 --memory 8GB --disk 32GB --timeout 7200 \
   --job-name my-run-coord \
-  -e WANDB_API_KEY "$WANDB_API_KEY" -e IRIS_PORT_JAX 32731 \
+  -e IRIS_PORT_JAX 32731 \
   -- python -m experiments.<launcher> --run-id my-run --dp-racks 1 --run
 ```
 
@@ -201,10 +253,11 @@ uv run iris --config lib/iris/config/marin.yaml job run --no-wait \
   prints the bundle size.
 - **`IRIS_PORT_JAX` must be unique per concurrent gang.** Rank 0 binds and
   registers it for the JAX coordinator, and the default is shared cluster-wide.
-- **Only `task_env` reaches the container.** Each cluster config's `defaults.task_env`
-  carries `MARIN_PREFIX` and the object-store credentials, and nothing else.
-  `WANDB_API_KEY` is not among them: pass it, or set `WANDB_MODE=disabled` for a
-  run whose metrics do not matter.
+- **Application credentials use files.** The submitting client includes available
+  HF/W&B/CoreWeave credentials and its current secret bundle by default. CoreWeave
+  tasks require the submitter's storage keys; operator keys stay on infrastructure Pods. `defaults.task_env` carries
+  nonsecret settings such as `MARIN_PREFIX` and storage endpoints. See
+  [secret delivery](docs/secrets.md).
 - **`SchedulingGated` on every task means the gang is queued.** Kueue admits a
   gang all at once, so a busy cluster holds all of it. Same-band jobs queue
   behind each other; they do not preempt.
@@ -227,13 +280,15 @@ For machine-readable job data, use the Iris Python client (`IrisClient`) directl
 
 ### `job run` gotchas
 
-- **Remote jobs only see env vars you put in the job spec.** The submitter's
-  shell env is not copied into the container. Pass required values explicitly:
-  `iris job run -e HF_TOKEN "$HF_TOKEN" -e WANDB_API_KEY "$WANDB_API_KEY" -- python train.py`.
+- **Environment values must be explicit.** The submitter's shell environment is
+  not copied wholesale. HF/W&B/CoreWeave defaults use secret files automatically; pass other
+  credentials with `--secret NAME SOURCE`. `-e NAME VALUE` delivers an environment
+  value, including an explicit credential override.
 - **`--memory` not `--ram`** — unrecognized flags silently pass through to the command string.
 - **`-e KEY VALUE`** uses two positional args. If `$VALUE` is unset, the parser eats the next token. Always quote: `-e KEY "${VALUE}"`.
 - **`--gpu` requests hardware; `--extra gpu` requests the Python dependency extra.** Need both for GPU JAX jobs.
-- **A job that dies in BUILDING with a `uv sync` error is failing the default full-workspace sync, not your command.** Scope it with `EnvironmentSpec(sync_packages=[...])`, or skip setup entirely with `EnvironmentSpec(setup_scripts=[])` (bring-your-own image). The build log labels each step (`[iris setup] step N/M`) so you can tell which script failed. See "Task Setup" in `AGENTS.md`.
+- **A job that dies in BUILDING with a `uv sync` error is failing setup before your command starts.** The default is `uv sync --all-packages --no-dev`. Scope it with CLI `--sync-package <member>` or SDK `EnvironmentSpec(sync_packages=[...])`; skip setup entirely with CLI `--no-sync` or SDK `EnvironmentSpec(setup_scripts=[])` for a bring-your-own image. The build log labels each step (`[iris setup] step N/M`) so you can tell which script failed. See "Task Setup" in `AGENTS.md`.
+- **Docker task setup uses the larger of one core and the task's CPU request.** The run container uses the task's CPU request. Reserved and preemptible workers enforce these values as CPU quotas; on-demand workers use them as relative CPU shares.
 - **Use `--gpu` or `--tpu` to request accelerators, instead of `--region` or `--zone`.** Let Iris handle scaling group constraints. Use `--region` or `--zone` when you are trying to pin data to a particular location.
 - **`--reserve`** is a hard zone constraint: it confines the job to a zone where the named accelerator has actually been obtained (empirically — a live, non-erroring slice in the region), and the job waits if none exists yet (an availability probe meanwhile scales the accelerator up). It does not hold capacity and does not attach accelerator devices. Use `--tpu`/`--gpu` on the task that needs hardware.
 - **`executor_main` parent jobs** (e.g., canary ferries) submit GPU sub-tasks via Fray. The parent must be CPU-only (`--cpu 1 --memory 2g`), otherwise it hogs the GPU node and deadlocks. Memory at or above 4 GB requires `--enable-extra-resources` (see "Validator opt-in" below).
@@ -252,8 +307,19 @@ iris task exec /user/job/0 -- python -c "import jax; print(jax.devices())"
 garbage-collected. It queries `iris.task_event` across every retained attempt in
 the task's current job incarnation in one call and shows both backend
 observations (`k8s/kueue`, `k8s/container`) and controller decisions
-(`iris/controller`) in chronological order. Events are retained for up to seven
-days.
+(`iris/controller`) in chronological order. Events are retained for up to 30
+days. Kubernetes `DisruptionTarget` conditions are recorded as
+`k8s/disruption` events with the pod and node identity plus a snapshot of the
+node's taints, conditions, hardware/topology labels, and CoreWeave health
+annotations.
+
+For an evaluator that retries after a `Completed` container event and a later
+`PodDeleted` worker-failure verdict, inspect its durable result archive before
+rerunning or accepting the retry. The evaluator may already have written a
+complete, sealed result even though its parent lacks a canonical record. See
+[Auditing an Evalchemy run](../../docs/tutorials/run-lm-evals.md#audit-an-evalchemy-run-before-its-record-appears)
+for the archive checks. The Iris verdict alone does not establish whether the
+application result is complete.
 
 Default timeout is 60s. Use `--timeout 300` for slow commands, `--timeout -1` for no timeout (last resort).
 
@@ -293,33 +359,43 @@ the task produced no matching logs.
 The dashboard's find box searches only the lines loaded in the browser. Use the
 full-log filter when the target may be outside that segment; use find for visible lines.
 
-### Kicking a wedged task (emergency override)
+### Acting on a wedged Task or Attempt
 
 When a scheduling bug or stuck node strands a task on a machine, force its
 current attempt terminal without touching the rest of the job:
 
 ```bash
-iris job kick /user/job/0                       # preempt task 0 (reschedules if budget remains)
-iris job kick /user/job/0 --state failed        # fail task 0 with no retry
-iris job kick /user/job/0:3                      # only if attempt 3 is still current (guards against a race)
-iris job kick /user/job --reason "stuck node"   # kick every active task in the job
+iris task preempt /user/job/0                   # current attempt; reschedules if budget remains
+iris task fail /user/job/0                      # current attempt; no retry
+iris attempt preempt /user/job/0:3              # accepted only if attempt 3 is still current
+iris attempt fail /user/job/0:3 --reason "bad output"
 ```
 
-The kick is queued on the controller and applied on the next control tick
+The action is queued on the controller and applied on the next control tick
 through the same finalization path the scheduler's preemptions use, so it shares
 one write transaction with the scheduler instead of racing it. Only tasks
-running on a worker (ASSIGNED / BUILDING / RUNNING) can be kicked; pending or
+running on a worker (ASSIGNED / BUILDING / RUNNING) can be changed; pending or
 already-terminal tasks are rejected with a reason. `preempted` charges the
 preemption budget; `failed` is terminal with no retry.
 
-`kick`, `stop`, and `kill` also read ids from **stdin** (`--stdin`, or a literal
-`-` target) and take `--dry-run`. This is the query→act bridge: select the
+For federated jobs, the parent forwards task and attempt actions to the
+execution peer. The peer validates the current attempt and queues the action;
+a stale parent mirror does not determine which attempt is stopped. A successful
+reply means the action was queued. Check task status to confirm it took effect.
+
+Use `job complete` only when the workload should be recorded as successful. It
+marks the Job and every unfinished Task and Attempt `SUCCEEDED`, then stops
+their runtimes. `job cancel` records the Job as `KILLED` instead.
+
+`task preempt`, `task fail`, and `job cancel` also read IDs from **stdin**
+(`--stdin`, or a literal `-` target) and take `--dry-run`. This is the
+query→act bridge: select the
 targets with SQL, preview, then fire. See "Bulk actions: query → act" below.
 
 ### Recovering a stuck terminating Kubernetes pod
 
-Use [the `recover-stuck-k8s-pod` skill](../../.agents/skills/recover-stuck-k8s-pod/SKILL.md)
-when a CoreWeave pod remains after its Kubernetes deletion deadline. The Grafana
+Use the `use-iris` skill when a CoreWeave pod remains after its Kubernetes
+deletion deadline. The Grafana
 **K8s control plane** dashboard classifies overdue pods; its alert fires only for
 node-bound, nonterminal GPU pods without finalizers.
 
@@ -332,6 +408,16 @@ while the old process still owns the GPU. Force-delete a stale object only after
 CoreWeave confirms the reboot completed (or process death is otherwise proven).
 
 ## Process Inspection & Profiling
+
+If controller RPCs time out while `/health` succeeds, inspect the RPC worker
+threads. Bundle uploads and waits for the same bundle's lock can exhaust that pool
+without stopping the control loop. When RPC profiling is unavailable on CoreWeave,
+use the configured Kubernetes context to run `py-spy dump --pid 1` in the controller
+pod. Repeated `BundleStore.write` stacks in S3 I/O or `_content_lock` identify this
+failure. Launch payload persistence has a 30-second deadline covering the lock
+wait, object existence check, and upload. A failed upload returns an `unavailable`
+job-creation error without inserting the new job; clients can retry after storage
+recovers.
 
 ```bash
 iris process status                         # controller resource usage
@@ -346,9 +432,11 @@ iris process profile cpu -t /user/job/0     # profile a running task container
 
 **Prefer `iris process profile` over SSH** for profiling — it uses the `/system/process` RPC and avoids direct VM access. SSH is a fallback only when the RPC doesn't cover your needs.
 
-GPU environments set `NCCL_RAS_ENABLE=1`, `NCCL_DEBUG=INFO`, and `NCCL_DEBUG_SUBSYS=INIT,BOOTSTRAP,ENV,NET,GRAPH,TUNING,RAS`. The default timestamp is `[%F %T.%3f]`. Short debug-smoke jobs may additionally select `COLL,PROXY,NVLS,REG`; do not use `TRACE` or `CALL` for normal runs.
+Iris compares JAX compile keys across participating GPU processes before a multi-process compile enters XLA. A `GPU compile fingerprint mismatch` error lists each process index and compile key; check for rank-dependent lowering, shapes, or compiler options. A missing peer fails this check after 60 seconds with the identities that arrived. This check uses JAX's pre-compile key, so a stall caused by divergence inside XLA can still require a native thread profile (`iris process profile --native -t <task> threads`).
 
-GPU Levanter runs persist NCCL's job-global communicator view from JAX process 0 every two minutes. The probe is bounded and records unavailable, failed, and timed-out polls explicitly. See [`docs/ops/training-stall-alert-contract.md`](../../docs/ops/training-stall-alert-contract.md#nccl-ras-snapshots) for metric semantics and a bounded Finelog query.
+GPU environments set `NCCL_RAS_ENABLE=1` and `NCCL_DEBUG=WARN` by default, with no subsystem filter. The default timestamp is `[%F %T.%3f]`. Set `NCCL_DEBUG=INFO` and a focused `NCCL_DEBUG_SUBSYS` only for diagnostic jobs; the CoreWeave GPU smoke config and supervised wedge repro do this explicitly. Do not use `TRACE` or `CALL` for normal runs.
+
+GPU Levanter runs persist NCCL's job-global communicator view from JAX process 0 every ten minutes. The probe is bounded and records unavailable, failed, and timed-out polls explicitly. See [`docs/ops/training-stall-alert-contract.md`](../../docs/ops/training-stall-alert-contract.md#nccl-ras-snapshots) for metric semantics and a bounded Finelog query.
 
 For a read-only one-shot check, first confirm the target task is `RUNNING`; a `BUILDING` task has no NCCL listener. Query from the task's own container and network namespace:
 
@@ -368,7 +456,7 @@ iris rpc controller get-provider-status         # scheduling events, cluster cap
 iris cluster vm status                          # scale groups with slice counts
 ```
 
-Priority bands: `PRIORITY_BAND_INTERACTIVE` (default), `PRIORITY_BAND_PRODUCTION` (can preempt interactive), `PRIORITY_BAND_BATCH` (preemptible). See [`docs/priority-bands.md`](docs/priority-bands.md) for the user-facing guide on when to pick each band.
+Priority bands: `PRIORITY_BAND_SYSTEM` (admin-only Iris, Finelog, and hero work), `PRIORITY_BAND_PRODUCTION` (admin-only critical work), `PRIORITY_BAND_INTERACTIVE` (default), and `PRIORITY_BAND_BATCH` (opportunistic). CLI SYSTEM submissions require `--system-reason` containing `hero`, `finelog`, or `iris`. See [`docs/priority-bands.md`](docs/priority-bands.md).
 
 `get-scheduler-state`'s `running_buckets` is a **live DB projection** (tasks where
 `state=RUNNING AND current_worker_id IS NOT NULL`), not an independent in-memory set.
@@ -442,8 +530,8 @@ Full table list: `iris query "SELECT name FROM sqlite_master WHERE type='table'"
 ### Bulk actions: query → act
 
 `iris query` is admin-only and read-only, so it is the safe surface for *finding*
-the exact set of tasks/jobs you want to act on. `iris job kick`, `iris job stop`,
-and `iris job kill` read ids from **stdin** (`--stdin`, or a literal `-`), so a
+the exact set of tasks/jobs you want to act on. `iris task preempt`, `iris task fail`,
+and `iris job cancel` read IDs from **stdin** (`--stdin`, or a literal `-`), so a
 query pipes straight into an action — no hand-copying ids. Stdin parsing is
 CSV-tolerant: it takes the first field of each line and keeps only ids (leading
 `/`), so a `-f csv` header row and trailing columns are dropped automatically.
@@ -456,14 +544,13 @@ SLICE=marin-tpu-v4-reserved-2048-us-central2-b-...
 SEL="SELECT t.task_id FROM tasks t JOIN workers w ON t.current_worker_id=w.worker_id
      WHERE w.slice_id='$SLICE' AND t.state IN (2,3,9) AND t.job_id NOT LIKE '/larry/%'"
 
-iris query -f csv "$SEL" | iris job kick --stdin --dry-run          # preview
-iris query -f csv "$SEL" | iris job kick --stdin --reason "drain slice for /larry"
+iris query -f csv "$SEL" | iris task preempt --stdin --dry-run          # preview
+iris query -f csv "$SEL" | iris task preempt --stdin --reason "drain slice for /larry"
 ```
 
-`--state preempted` (default) reschedules the kicked tasks elsewhere; `--state
-failed` does not retry. Prefer kicking **tasks** (`t.task_id`, task index kept)
-over whole jobs when you only need to clear specific workers — a job target
-kicks *all* its active tasks, including ones on other slices.
+`task preempt` reschedules under the Task's preemption budget; `task fail` does
+not retry. Select Task IDs (`t.task_id`, task index kept) when you only need to
+clear specific workers. Canceling the Job would stop all of its Tasks.
 
 Canonical joins (the schema doesn't pre-wire these, so keep them here):
 
@@ -487,7 +574,7 @@ WHERE w.worker_id IN (
 ```
 
 To *dump* rather than act, feed the same selection to `iris job logs` /
-`iris job summary` per id, or read the task rows directly with a wider `SELECT`.
+`iris job describe` per ID, or read the task rows directly with a wider `SELECT`.
 
 ### Offline checkpoint analysis
 
@@ -514,13 +601,16 @@ Namespaces:
 - `iris.task` — per-attempt task resource snapshots, keyed by `ts`. Worker
   daemons write their process readings directly. On Kubernetes, each
   `iris-node-agent` samples the task containers on its node from kubelet
-  `/metrics/resource` every 30 seconds. CPU is derived from consecutive
-  cumulative counter samples, so the first row after an agent start reports
-  zero CPU. Memory uses the working-set gauge and an agent-local peak; an agent
-  restart resets that peak. Kubelet resource metrics do not expose container
-  filesystem usage, so Kubernetes rows report zero disk usage. The node-agent
-  service account requires `get` on `nodes/proxy`.
-- `iris.task_event` — up to seven days of deduplicated backend verdicts and
+  `/metrics/resource` every 60 seconds. The agent runs on the host network and
+  reads its own kubelet over loopback; the request does not go through the
+  apiserver, so node telemetry stays off the cluster's Konnectivity tunnel. CPU
+  is derived from consecutive cumulative counter samples, so the first row after
+  an agent start reports zero CPU. Memory uses the working-set gauge and an
+  agent-local peak; an agent restart resets that peak. Kubelet resource metrics
+  do not expose container filesystem usage, so Kubernetes rows report zero disk
+  usage. The node-agent service account requires `get` on `nodes/metrics`, which
+  is the subresource the kubelet authorizes that endpoint against.
+- `iris.task_event` — up to 30 days of deduplicated backend verdicts and
   state-changing controller actions per task attempt. Query all attempts with
   `iris task events /user/job/0`, or directly:
 
@@ -530,6 +620,24 @@ Namespaces:
   WHERE task_id='/user/job/0' AND attempt_uid='<uid from iris task describe>'
   ORDER BY ts ASC;
   ```
+
+  Kubernetes disruptions use `source='k8s/disruption'`. `node_provider_id` and
+  `node_system_uuid` identify a physical machine; `node_boot_id` distinguishes
+  reboots. To inspect taint-manager evictions across the fleet:
+
+  ```sql
+  SELECT cluster, ts, task_id, attempt_id, pod_name, node_name,
+         node_uid, node_provider_id, node_boot_id, node_system_uuid,
+         reason, message, pod_conditions_json, node_taints_json,
+         node_conditions_json
+  FROM "iris.task_event"
+  WHERE source='k8s/disruption' AND reason='DeletionByTaintManager'
+  ORDER BY ts DESC;
+  ```
+
+  One node drain can disrupt many pods. Treat rows with the same cluster,
+  `node_system_uuid`, `node_boot_id`, and nearby timestamps as one machine
+  incident before counting repeat offenders.
 - `iris.task_state` — controller-emitted (every 30s) task counts by state per root job, plus `oldest_pending_age_ms` / `oldest_building_age_ms` wait ages, keyed by `root_job_id`. The `root_job_id=""` row is the per-cluster rollup, written even when idle — its absence means the controller is down. Feeds fleet-wide stuck-BUILDING alerting and queue-depth history.
 - `iris.admission_probe` — on Kubernetes clusters, the outcome (every 60s) of a `dryRun=All` canary pod apply that traverses the full admission chain, keyed by `outcome` (`ok`/`failed` with `error_class`, latency, truncated message). `failed` rows (or silence) detect fail-closed admission webhooks before any task pod exists.
 - `iris.profile` — per-capture profile blobs (cpu/memory/thread, periodic or on-demand), keyed by `source` so the dashboard's per-source list query prunes via parquet row-group min/max. Filter on `source` (a task path like `/user/job/.../<index>`, `/system/worker/<id>`, or `/system/controller`) and `type` (`cpu`/`memory`/`thread`). `format` is the blob encoding — the GCE/TPU worker's periodic CPU captures are py-spy **speedscope** JSON; the k8s backend's periodic captures are py-spy **thread dumps** (`type=thread`), since a hung collective samples no CPU but a thread dump pinpoints where every rank is blocked. `vm_id` is the writer VM (worker id, `controller-self`, or `k8s/<node-or-pod>`). To find a hang, read the last periodic `thread` capture per `source` before the freeze.
@@ -549,15 +657,15 @@ uv run finelog query marin "SELECT source, type, format, count(*) FROM \"iris.pr
 ```
 
 To aggregate a whole job's CPU profiles into a per-worker-sub-job breakdown + merged
-flamegraph, use `scripts/job_profile_summary.py` — it resolves the cluster's finelog
+flamegraph, use `lib/iris/scripts/job_profile_summary.py` — it resolves the cluster's finelog
 deployment, pulls every CPU capture under a job (and its descendant sub-jobs), parses the
 speedscope stacks, and reports where CPU is spent:
 
 ```bash
-uv run python scripts/job_profile_summary.py /user/job/id          # per-sub-job + top leaves
-uv run python scripts/job_profile_summary.py <dashboard-url>       # accepts iris.oa.dev URLs
-uv run python scripts/job_profile_summary.py /user/job/id --subjob <name> --show-stacks
-uv run python scripts/job_profile_summary.py /user/job/id -o merged.folded --svg flame.svg
+uv run python lib/iris/scripts/job_profile_summary.py /user/job/id          # per-sub-job + top leaves
+uv run python lib/iris/scripts/job_profile_summary.py <dashboard-url>       # accepts iris.oa.dev URLs
+uv run python lib/iris/scripts/job_profile_summary.py /user/job/id --subjob <name> --show-stacks
+uv run python lib/iris/scripts/job_profile_summary.py /user/job/id -o merged.folded --svg flame.svg
 ```
 
 ## Users & Auth
@@ -567,6 +675,8 @@ iris login                            # IAP clusters: cache the IAP edge refresh
 iris rpc controller list-users        # active users with task/job counts
 iris user budget list                 # per-user budget limits
 ```
+
+See [shared budgets](docs/federation.md#shared-budgets) for federation configuration.
 
 Users authenticate **only through IAP**: the GCLB validates an OIDC token at the edge
 and forwards a signed assertion the controller verifies; the controller mints **no**
@@ -581,6 +691,34 @@ rebuilt policy resolves them to the non-admin default on their next request (no 
 revoke — the role is resolved per request). The only fleet-wide credential kill switch
 is rotating the cluster signing key (`iris cluster init-keys` + redeploy), which
 re-auths every worker.
+
+### Worker credential renewal
+
+Workers renew their controller JWT through `RenewWorkerToken` one day before
+its 30-day expiry. A background check runs every 30 seconds, including while
+idle. The RPC admits authenticated workers and admins and always issues a
+worker-role credential; expired credentials cannot renew themselves.
+
+Rigging serializes concurrent renewal requests and keeps a still-valid token
+usable during a transient issuer outage, retrying after 30 seconds. Renewed
+credentials are atomically stored with mode `0600` in
+`<worker cache_dir>/credentials/worker.jwt`. Worker and node-agent restarts use
+the cached credential when it expires later than the bootstrap token. The controller
+renews its own provisioning credential before using it for new workers.
+
+If task state advances but logs are absent, inspect worker-local Docker logs.
+`Table(log) ... UNAUTHENTICATED` can come from controller endpoint discovery,
+before any request reaches Finelog. Compare a direct Finelog RPC with
+`ListEndpoints` using the worker credential. Decode only expiry metadata when
+diagnosing; never print the bearer token. A timeout can invalidate a working
+cached endpoint and expose a credential that expired earlier.
+
+A worker whose bootstrap and cached credentials have both expired needs a fresh
+worker credential from an operator. Update `/etc/iris/worker_config.json`, then
+restart the worker and node-agent processes.
+Preserve running task containers and verify their adoption, unchanged attempts,
+and fresh Finelog rows. Restarting shared Finelog does not repair this condition.
+Deploy the controller's renewal RPC before deploying workers that call it.
 
 ### Calling the IAP endpoint with `curl`
 
@@ -619,8 +757,8 @@ subpath and does not reach the controller's finelog server.
 | Job stuck PENDING | `iris rpc controller get-scheduler-state` for constraints. Check quota: `iris query "SELECT name, consecutive_failures, quota_reason FROM scaling_groups WHERE quota_reason != ''"` |
 | Workers not joining (GCP) | `iris cluster vm status` for slice lifecycle. SSH to VM, check bootstrap logs. |
 | Autoscaler not scaling | `iris rpc controller get-autoscaler-status` — check `backoff_until_ms`, `consecutive_failures`. |
-| Task retrying | `iris job summary /user/job` — per-task state and exit codes; `iris job logs /user/job` for the per-attempt errors. |
-| Task failed with exit 137 / suspected OOM | `iris job summary /user/job` — per-task peak memory + exit code. If most shards peak near the container memory limit, raise `--memory` on resubmit. |
+| Task retrying | `iris job describe /user/job` — per-task state and exit codes; `iris job logs /user/job` for the per-attempt errors. |
+| Task failed with exit 137 / suspected OOM | `iris job describe /user/job` — per-task peak memory + exit code. If most shards peak near the container memory limit, raise `--memory` on resubmit. |
 | Dashboard unreachable | Verify tunnel is alive. `curl -sf http://localhost:10000/health`. |
 | `ArchMismatchImageExecuted` alert, or tasks die instantly with exit 255 | See [Image architecture mismatch](#image-architecture-mismatch). |
 
@@ -791,9 +929,8 @@ plain Kubernetes `get` calls are read-only. `kubectl describe pod` does not
 mutate the cluster, but it can print literal environment values; avoid it on
 task Pods. Starting, stopping, or restarting a cluster or controller changes
 shared infrastructure. Run those commands only with explicit user approval;
-use the
-[`deploy-iris-controllers` skill](../../.agents/skills/deploy-iris-controllers/SKILL.md)
-for controller rollouts. Direct Kubernetes changes such as `apply`, `delete`,
+use the `use-iris` skill for controller rollouts. Direct Kubernetes changes
+such as `apply`, `delete`,
 `scale`, `drain`, `cordon`, and `uncordon` also require explicit approval.
 
 ### Public LoadBalancer reachability
@@ -903,20 +1040,19 @@ treat it as an explicit outage decision. Change one owner at a time and confirm
 that `CWActive` drops the blocker before continuing. Do not delete provider
 DaemonSets or use `kubectl drain --force`.
 
-Iris coordinator task PDBs follow the job's priority band. PRODUCTION uses
-`minAvailable: 1` and intentionally blocks voluntary eviction. INTERACTIVE and
-BATCH use `maxUnavailable: 1`; CoreWeave may evict those pods during a drain,
-and Iris records the disruption as `PREEMPTED` and retries it within the job's
-preemption budget. For a PRODUCTION blocker, follow the running-task procedure
-in the table above. Do not weaken its live PDB to recover a node without the
-job owner's approval.
+Iris coordinator task PDBs follow the job's priority band. SYSTEM and
+PRODUCTION use `minAvailable: 1` and intentionally block voluntary eviction.
+INTERACTIVE and BATCH use `maxUnavailable: 1`; CoreWeave may evict those pods
+during a drain, and Iris records the disruption as `PREEMPTED` and retries it
+within the job's preemption budget. For a SYSTEM or PRODUCTION blocker, follow
+the running-task procedure in the table above. Do not weaken its live PDB to
+recover a node without the job owner's approval.
 
 If a replacement remains Pending because no healthy node satisfies its required
 node affinity or pod anti-affinity, stop before deleting the original pod.
 Provision compatible capacity when possible. Record and restore any temporary
-placement change after the reboot. Use
-`.agents/skills/recover-stuck-k8s-pod/SKILL.md` for the exact Iris task retry
-sequence or when a bound pod does not terminate.
+placement change after the reboot. Use the `use-iris` skill for the exact Iris
+task retry sequence or when a bound pod does not terminate.
 
 CoreWeave should continue the pending reboot without a separate Iris restart.
 Before restoring workloads, verify that the provider operation completed, the
@@ -926,13 +1062,41 @@ the node lifecycle state to `production`, and both the cordon and any
 and original replica counts first, wait for them to become Ready, then remove
 temporary capacity or placement changes.
 
+### Rolling back the egress allowlist
+
+The allowlist is described in `docs/container-profiles.md`. Rolling it back
+changes controller config; pods already running keep their Cilium policies
+until they exit or an operator deletes the policies. `iris cluster stop` does
+not delete them.
+
+1. To stop new root jobs defaulting to `ALLOWLIST`, set
+   `defaults.egress_allowlist.default: false` and restart the controller.
+   Running `ALLOWLIST` jobs keep the policy, and so do their retries and the
+   child jobs they launch, which inherit it.
+2. To stop enforcing the allowlist for every pod started from now on, also
+   remove `kubernetes_provider.cilium` and restart the controller. New and
+   stored `ALLOWLIST` jobs then start their pods on the cluster network.
+3. To open the network of pods already running under the allowlist, delete the
+   per-pod policies first and the namespace policy second. In the other order,
+   a pod with its own rules reaches only those rules, losing the controller and
+   cluster DNS, until its policy is deleted. A pod that no policy selects is
+   unrestricted.
+
+```bash
+KUBECTL="kubectl --kubeconfig $HOME/.kube/coreweave-iris --context <context> -n <namespace>"
+$KUBECTL get ciliumnetworkpolicies -o name | grep -- '-egress$' | xargs -r $KUBECTL delete
+$KUBECTL delete ciliumnetworkpolicy iris-egress-allowlist
+```
+
+`iris cluster start` recreates `iris-egress-allowlist` while
+`kubernetes_provider.cilium` is set.
+
 ## CI Workflows
 
 | Workflow | Trigger | What |
 |----------|---------|------|
 | `marin-canary-ferry.yaml` | Daily 6AM UTC | TPU canary on GCP (`marin-dev.yaml`) |
 | `marin-canary-ferry-coreweave.yaml` | Daily 10AM UTC | GPU canary on CW — shares `iris-ci` controller + H100 nodepool with `iris-smoke-coreweave.yaml` (concurrency group `iris-coreweave-ci-shared`) |
-| `iris-smoke-gcp.yaml` | PRs touching `lib/iris/` | GCP smoke test (ephemeral cluster) |
 | `iris-smoke-coreweave.yaml` | PRs touching `lib/iris/` | CW integration tests (warm cluster) |
 | `ops-docker-images.yaml` | `workflow_dispatch` / Sun 02:00 UTC | Rebuilds + pushes SHA-pinned `iris-{controller,worker,task}` images to GHCR (see Controller Restart) |
 

@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 
 def _log_env_snapshot(role: str) -> None:
-    from rigging.filesystem import marin_prefix, marin_region, region_from_metadata
+    from rigging.filesystem.cluster_config import marin_prefix, marin_region, region_from_metadata
 
     logger.info("========== %s env snapshot ==========", role)
     logger.info("  MARIN_PREFIX (os.environ): %r", os.environ.get("MARIN_PREFIX"))
@@ -78,7 +78,7 @@ def run_parent(child_region: str) -> None:
 
 def run_child(expected_region: str) -> None:
     _log_env_snapshot("CHILD")
-    from rigging.filesystem import region_from_metadata
+    from rigging.filesystem.cluster_config import region_from_metadata
 
     actual = region_from_metadata()
     logger.info("VERDICT: expected_region=%s  actual_metadata_region=%s", expected_region, actual)

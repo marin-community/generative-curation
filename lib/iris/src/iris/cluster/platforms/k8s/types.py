@@ -11,11 +11,9 @@ from enum import Enum
 # the cluster config does not override priority_class_names. Override via
 # kubernetes_provider.priority_classes.
 #
-# iris-system is the control plane band (controller, finelog, Kueue manager). It
-# is NOT a user band and is never mapped from a PriorityBand — user jobs cannot
-# request it. It sits above every user band so a user pod can never preempt the
-# control plane off the shared control node; PreemptLowerPriority lets it evict a
-# lower-priority pod to stay scheduled when that node is full.
+# iris-system is used by the control plane and the SYSTEM PriorityBand. It sits
+# above every other band so Iris, Finelog, and hero workloads can reclaim
+# capacity when the cluster is full.
 IRIS_PRIORITY_CLASS_SYSTEM = "iris-system"
 IRIS_PRIORITY_CLASS_PRODUCTION = "iris-production"
 IRIS_PRIORITY_CLASS_INTERACTIVE = "iris-interactive"
@@ -40,7 +38,7 @@ IRIS_PRIORITY_CLASSES: tuple[tuple[str, int, str], ...] = (
     (IRIS_PRIORITY_CLASS_SYSTEM, 10000, "PreemptLowerPriority"),
     (IRIS_PRIORITY_CLASS_PRODUCTION, 1000, "PreemptLowerPriority"),
     (IRIS_PRIORITY_CLASS_INTERACTIVE, 10, "PreemptLowerPriority"),
-    (IRIS_PRIORITY_CLASS_BATCH, 0, "Never"),
+    (IRIS_PRIORITY_CLASS_BATCH, 0, "PreemptLowerPriority"),
 )
 
 
@@ -72,8 +70,8 @@ class KubectlError(RuntimeError):
 class K8sResource(Enum):
     """Kubernetes resource type with API metadata.
 
-    Each member carries the information needed to construct API URL paths:
-    (api_group, api_version, is_namespaced, plural, kind).
+    Each member carries the metadata the dynamic client needs to address the
+    resource: (api_group, api_version, is_namespaced, plural, kind).
 
     Use the enum members instead of freeform strings when calling K8sService
     methods like get_json, list_json, delete, etc.
@@ -97,6 +95,7 @@ class K8sResource(Enum):
     # Networking v1
     INGRESSES = ("networking.k8s.io", "v1", True, "ingresses", "Ingress")
     INGRESS_CLASSES = ("networking.k8s.io", "v1", False, "ingressclasses", "IngressClass")
+    NETWORK_POLICIES = ("networking.k8s.io", "v1", True, "networkpolicies", "NetworkPolicy")
 
     # Policy v1
     PDBS = ("policy", "v1", True, "poddisruptionbudgets", "PodDisruptionBudget")
@@ -104,9 +103,14 @@ class K8sResource(Enum):
     # RBAC v1
     CLUSTER_ROLES = ("rbac.authorization.k8s.io", "v1", False, "clusterroles", "ClusterRole")
     CLUSTER_ROLE_BINDINGS = ("rbac.authorization.k8s.io", "v1", False, "clusterrolebindings", "ClusterRoleBinding")
+    ROLES = ("rbac.authorization.k8s.io", "v1", True, "roles", "Role")
+    ROLE_BINDINGS = ("rbac.authorization.k8s.io", "v1", True, "rolebindings", "RoleBinding")
 
     # Scheduling v1
     PRIORITY_CLASSES = ("scheduling.k8s.io", "v1", False, "priorityclasses", "PriorityClass")
+
+    # Cilium: egress allowlist policies for EGRESS_POLICY_ALLOWLIST pods.
+    CILIUM_NETWORK_POLICIES = ("cilium.io", "v2", True, "ciliumnetworkpolicies", "CiliumNetworkPolicy")
 
     # CoreWeave custom resources
     NODE_POOLS = ("compute.coreweave.com", "v1alpha1", False, "nodepools", "NodePool")
@@ -137,23 +141,6 @@ class K8sResource(Enum):
         self.is_namespaced = is_namespaced
         self.plural = plural
         self.kind = kind
-
-    def api_base(self) -> str:
-        """URL prefix for this resource type (e.g. '/api/v1' or '/apis/apps/v1')."""
-        if self.api_group:
-            return f"/apis/{self.api_group}/{self.api_version}"
-        return f"/api/{self.api_version}"
-
-    def collection_path(self, namespace: str | None = None) -> str:
-        """URL path for listing/creating resources."""
-        base = self.api_base()
-        if self.is_namespaced and namespace:
-            return f"{base}/namespaces/{namespace}/{self.plural}"
-        return f"{base}/{self.plural}"
-
-    def item_path(self, name: str, namespace: str | None = None) -> str:
-        """URL path for a specific resource by name."""
-        return f"{self.collection_path(namespace)}/{name}"
 
     @classmethod
     def from_kind(cls, kind: str) -> "K8sResource":

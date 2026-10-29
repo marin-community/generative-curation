@@ -87,7 +87,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    from rigging.filesystem import marin_prefix
+    from rigging.filesystem.cluster_config import marin_prefix
 
     pipeline = get_pipeline(args.pipeline)
     model_name = args.model or f"{marin_prefix()}/checkpoints/qwen3-8b-rephraser-sft-v4-193d7b/hf/step-1318"

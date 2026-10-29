@@ -265,7 +265,6 @@ class InMemoryK8sService:
         self._exec_responses: dict[str, list[ExecResult]] = {}
         self._file_contents: dict[tuple[str, str], bytes] = {}  # (pod_name, path) -> data
         self._rm_files_calls: list[tuple[str, list[str]]] = []
-        self._node_resource_metrics: dict[str, str] = {}
         self._log_watermarks: dict[str, int] = {}  # pod_name -> bytes consumed
 
         # Pods living outside the service's own namespace, keyed by
@@ -275,6 +274,9 @@ class InMemoryK8sService:
         # Every explicit-namespace pod call as (operation, namespace), so
         # tests can assert the eviction feature stays silent when disabled.
         self.namespaced_pod_calls: list[tuple[str, str]] = []
+        # Every explicit-namespace pod list as (namespace, labels, field_selector), so
+        # tests can assert a caller filters server-side instead of listing everything.
+        self.namespaced_pod_list_selectors: list[tuple[str, dict[str, str] | None, str | None]] = []
 
         # Node model
         self._nodes: dict[str, FakeNode] = {}
@@ -539,9 +541,6 @@ class InMemoryK8sService:
         """Pre-populate file content readable via read_file."""
         self._file_contents[(pod_name, path)] = data
 
-    def set_node_resource_metrics(self, node_name: str, text: str) -> None:
-        self._node_resource_metrics[node_name] = text
-
     def seed_resource(self, resource: K8sResource, name: str, manifest: dict) -> None:
         """Directly insert a resource into the in-memory store for test setup.
 
@@ -553,6 +552,22 @@ class InMemoryK8sService:
     def seed_namespaced_pod(self, namespace: str, name: str, manifest: dict) -> None:
         """Insert a pod in an arbitrary namespace (outside the service's own)."""
         self._namespaced_pods[(namespace, name)] = manifest
+
+    def patch_node(self, name: str, patch: dict) -> None:
+        self._check_failure("patch_node")
+        node = self._resources[(K8sResource.NODES.plural, name)]
+        metadata = patch.get("metadata", {})
+        expected = metadata.get("resourceVersion")
+        if expected is not None and expected != node["metadata"].get("resourceVersion"):
+            raise KubectlError("node resourceVersion conflict")
+        annotations = node["metadata"].setdefault("annotations", {})
+        for key, value in metadata.get("annotations", {}).items():
+            if value is None:
+                annotations.pop(key, None)
+            else:
+                annotations[key] = value
+        node.setdefault("spec", {}).update(patch.get("spec", {}))
+        node["metadata"]["resourceVersion"] = str(int(node["metadata"].get("resourceVersion", "0")) + 1)
 
     # -- Protocol methods --
 
@@ -572,7 +587,16 @@ class InMemoryK8sService:
         # (overwriting would reset a running pod).
         if resource is K8sResource.PODS and (resource.plural, name) in self._resources:
             return
+        if resource is K8sResource.PODS:
+            manifest["metadata"].setdefault("uid", f"fake-pod-{name}")
 
+        if resource is K8sResource.SECRETS:
+            previous = self._resources.get((resource.plural, name))
+            version = int(previous["metadata"].get("resourceVersion", "0")) if previous else 0
+            if previous is None or previous.get("data") != manifest.get("data"):
+                version += 1
+            manifest["metadata"]["uid"] = f"fake-secret-{name}"
+            manifest["metadata"]["resourceVersion"] = str(version)
         self._resources[(resource.plural, name)] = manifest
 
         # Run scheduling for pod-bearing manifests
@@ -594,9 +618,26 @@ class InMemoryK8sService:
         field_selector: str | None = None,
         namespace: str | None = None,
     ) -> Iterator[dict]:
-        # The fake holds one namespace, so an override resolves to the same store; it
-        # is accepted so the fake still stands in for cross-namespace reads.
-        yield from self.list_json(resource, labels=labels, field_selector=field_selector)
+        self._check_failure("iter_json")
+        if namespace is None or namespace == self._namespace:
+            yield from self.list_json(resource, labels=labels, field_selector=field_selector)
+            return
+        if resource is not K8sResource.PODS:
+            raise NotImplementedError(f"the fake stores no foreign-namespace {resource.plural}")
+        # A foreign namespace reads the store seeded by seed_namespaced_pod. The selectors
+        # are applied here because the real service applies them server-side; the recorded
+        # pair lets tests pin that they were pushed down rather than filtered by the caller.
+        self.namespaced_pod_calls.append(("list", namespace))
+        self.namespaced_pod_list_selectors.append((namespace, labels, field_selector))
+        for (pod_namespace, _), manifest in self._namespaced_pods.items():
+            if pod_namespace != namespace:
+                continue
+            pod_labels = manifest.get("metadata", {}).get("labels", {})
+            if labels and not all(pod_labels.get(key) == value for key, value in labels.items()):
+                continue
+            if field_selector and not _matches_field_selector(manifest, field_selector):
+                continue
+            yield manifest
 
     def list_json(
         self,
@@ -683,23 +724,6 @@ class InMemoryK8sService:
         for name in to_delete:
             self.delete(resource, name)
 
-    def list_pods_in_namespace(self, namespace: str) -> list[dict]:
-        """List pods in an explicit namespace (not the service's own)."""
-        self._check_failure("list_pods_in_namespace")
-        self.namespaced_pod_calls.append(("list", namespace))
-        if namespace == self._namespace:
-            return self.list_json(K8sResource.PODS)
-        return [manifest for (ns, _), manifest in self._namespaced_pods.items() if ns == namespace]
-
-    def delete_pod_in_namespace(self, namespace: str, name: str) -> None:
-        """Delete a pod in an explicit namespace, ignoring NotFound."""
-        self._check_failure("delete_pod_in_namespace")
-        self.namespaced_pod_calls.append(("delete", namespace))
-        if namespace == self._namespace:
-            self.delete(K8sResource.PODS, name)
-            return
-        self._namespaced_pods.pop((namespace, name), None)
-
     def remove_finalizer(self, resource: K8sResource, name: str, finalizer: str) -> None:
         """Strip a single finalizer from a stored resource (no-op if absent)."""
         self._check_failure("remove_finalizer")
@@ -770,6 +794,8 @@ class InMemoryK8sService:
             return self._exec_responses[pod_name].pop(0)
         if not any(name == pod_name for (_, name) in self._resources):
             return ExecResult(returncode=1, stdout="", stderr=f"pod {pod_name!r} not found")
+        if len(cmd) == 2 and cmd[0] == "touch":
+            self._file_contents[(pod_name, cmd[1])] = b""
         return ExecResult(returncode=0, stdout="", stderr="")
 
     def set_image(self, resource: K8sResource, name: str, container: str, image: str) -> None:
@@ -793,10 +819,6 @@ class InMemoryK8sService:
             if _matches_field_selector(event, field_selector):
                 results.append(event)
         return results
-
-    def node_resource_metrics(self, node_name: str) -> str:
-        self._check_failure("node_resource_metrics")
-        return self._node_resource_metrics.get(node_name, "")
 
     def read_file(
         self,

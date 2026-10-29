@@ -380,7 +380,7 @@ def run_inference_v2(config: InferenceV2Config) -> None:
     Resolves input files, pre-counts records for shard sizing, builds a Zephyr
     pipeline with resharding, and executes with TPU-provisioned workers.
     """
-    from fray.v2 import ResourceConfig, TpuConfig
+    from fray.types import ResourceConfig, TpuConfig
     from zephyr import Dataset, ZephyrContext, load_file, load_jsonl
 
     # Pick the right file loader based on input_format

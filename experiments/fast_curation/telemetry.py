@@ -43,7 +43,7 @@ RECENT_WALLS = 20  # rolling window of per-WARC wall times for instantaneous-rat
 
 def _bucket_to_region() -> dict[str, str]:
     """Canonical ``gs://bucket`` -> region (so europe-west4's ``marin-eu-west4`` maps correctly)."""
-    from rigging.filesystem import data_config
+    from rigging.filesystem.cluster_config import data_config
 
     return {f"gs://{s.name}": r for r, s in data_config().region_buckets.items()}
 

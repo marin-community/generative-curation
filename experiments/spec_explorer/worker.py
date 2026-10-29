@@ -406,7 +406,7 @@ def main() -> None:
         raise SystemExit("set SPEC_EXPLORER_REGION and SPEC_EXPLORER_DATASETS (json list) in the environment")
     _heartbeat(region, "started", {"datasets": datasets})
 
-    from iris.client import iris_ctx
+    from iris.client.client import iris_ctx
     from iris.cluster.client import get_job_info
 
     ctx = iris_ctx()

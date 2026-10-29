@@ -29,7 +29,7 @@ import fsspec
 import pyarrow.parquet as pq
 from fray.types import ResourceConfig
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 
 from experiments.baseline_collection import grid_corpora
 from experiments.baseline_collection.grid_corpora import Stage, done_marker

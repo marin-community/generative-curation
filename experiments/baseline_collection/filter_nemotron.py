@@ -56,7 +56,8 @@ from dataclasses import dataclass
 import fsspec
 from fray.types import ResourceConfig
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext, zephyr_worker_ctx
+from zephyr.context import ZephyrContext
+from zephyr.worker_context import zephyr_worker_ctx
 from zephyr.readers import load_file as zephyr_load_file
 
 logger = logging.getLogger(__name__)

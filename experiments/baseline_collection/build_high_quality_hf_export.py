@@ -51,9 +51,9 @@ import logging
 from collections.abc import Iterator
 
 from fray.types import ResourceConfig
-from rigging.filesystem import url_to_fs
+from rigging.filesystem.factory import url_to_fs
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 from zephyr.readers import load_file
 
 logger = logging.getLogger(__name__)

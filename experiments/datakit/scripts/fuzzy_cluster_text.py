@@ -9,6 +9,13 @@ algorithm change cost a full corpus pass. Paying the shuffle once and storing
 the text already grouped by cluster turns duplicate detection into an
 embarrassingly parallel map over cluster groups.
 
+This is the fork's as-run materializer behind the c075 trees and
+``experiments/baseline_collection/verified_dedup.py``; its output is read by
+:mod:`marin.processing.classification.deduplication.verify_fuzzy_dups`. Upstream's
+library version is
+:mod:`marin.processing.classification.deduplication.materialize_cluster_text`,
+which writes the stricter artifact that ``cluster_verify`` reads.
+
 Every row carries the provenance needed to rebuild a co-partitioned attribute
 tree from anything computed on top of it: the normalized shard is named by
 ``source_key`` and ``basename``, the row inside it by ``id``, and ``file_idx``
@@ -52,8 +59,8 @@ from marin.processing.classification.deduplication.cluster_dedup import (
 from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from zephyr import counters
+from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
 from zephyr.worker_context import zephyr_worker_ctx
 from zephyr.writers import write_parquet_file
 

@@ -41,7 +41,7 @@ from marin.execution.artifact import read_artifact
 from marin.processing.classification.deduplication.fuzzy_dups import FuzzyDupsAttrData
 from rigging.log_setup import configure_logging
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 
 from experiments.baseline_collection.verified_dedup import _SURVIVAL_FIELDS, DedupRule, _measure_shard
 from experiments.fsspec_paths import fsspec_glob

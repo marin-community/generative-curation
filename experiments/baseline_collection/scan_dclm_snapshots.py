@@ -25,7 +25,7 @@ import logging
 import fsspec
 import zstandard
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 
 logger = logging.getLogger(__name__)
 

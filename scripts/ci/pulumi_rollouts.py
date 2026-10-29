@@ -13,19 +13,17 @@ from dataclasses import asdict, dataclass
 @dataclass(frozen=True)
 class Rollout:
     name: str
-    stack: str
     work_dir: str
     service_account: str
     source_roots: tuple[str, ...] = ()
+    deploy_excluded_roots: tuple[str, ...] = ()
     timeout_minutes: int = 60
-    cloudflare_secret_name: str = ""
     deploy_generation_key: str = ""
     test_path: str = ""
 
 
 CLOUD_RUN_DEPLOY_SERVICE_ACCOUNT = "marin-cd-cloud-run-deploy@hai-gcp-models.iam.gserviceaccount.com"
 IRIS_DEPLOY_SERVICE_ACCOUNT = "iris-ci-smoke@hai-gcp-models.iam.gserviceaccount.com"
-CLOUDFLARE_DNS_SECRET = "cloudflare-oa-dns-token"
 CLOUD_RUN_SOURCE_ROOTS = (
     "infra/pulumi/src/iac/gcp/cloud_run.py",
     "lib/rigging/src/rigging/auth.py",
@@ -36,7 +34,6 @@ IRIS_SOURCE_ROOTS = ("infra/pulumi/src/iac/iris",)
 ROLLOUTS = (
     Rollout(
         name="ducky",
-        stack="ducky-marin",
         work_dir="infra/ducky",
         service_account=IRIS_DEPLOY_SERVICE_ACCOUNT,
         source_roots=("lib/ducky", *IRIS_SOURCE_ROOTS),
@@ -44,26 +41,33 @@ ROLLOUTS = (
         deploy_generation_key="ducky:deploy_generation",
     ),
     Rollout(
-        name="echo",
-        stack="marin-echo",
-        work_dir="infra/echo",
-        service_account=CLOUD_RUN_DEPLOY_SERVICE_ACCOUNT,
-        source_roots=(*CLOUD_RUN_SOURCE_ROOTS, "infra/pulumi/src/iac/gcp/cloud_run_job.py"),
-        timeout_minutes=90,
-        cloudflare_secret_name=CLOUDFLARE_DNS_SECRET,
-    ),
-    Rollout(
         name="grafana",
-        stack="marin-grafana",
         work_dir="infra/grafana",
         service_account=CLOUD_RUN_DEPLOY_SERVICE_ACCOUNT,
         source_roots=CLOUD_RUN_SOURCE_ROOTS,
-        cloudflare_secret_name=CLOUDFLARE_DNS_SECRET,
         test_path="infra/grafana",
     ),
     Rollout(
+        name="marina",
+        work_dir="infra/marina",
+        service_account=CLOUD_RUN_DEPLOY_SERVICE_ACCOUNT,
+        # Everything the image copies (see infra/marina/Dockerfile.dockerignore).
+        source_roots=(
+            *CLOUD_RUN_SOURCE_ROOTS,
+            "config",
+            "lib/finelog",
+            "lib/finestore",
+            "lib/iris",
+            "lib/marin/src/marin/evaluation",
+            "lib/rigging",
+        ),
+        # Uploaded packages have their own per-applet release lifecycle.
+        deploy_excluded_roots=("infra/marina/apps", "infra/marina/applets", "infra/marina/examples", "infra/marina/web"),
+        test_path="infra/marina",
+        timeout_minutes=90,
+    ),
+    Rollout(
         name="xprof",
-        stack="xprof-marin",
         work_dir="infra/xprof",
         service_account=IRIS_DEPLOY_SERVICE_ACCOUNT,
         source_roots=(*IRIS_SOURCE_ROOTS, "lib/rigging/src/rigging/filesystem"),
@@ -98,14 +102,12 @@ def rollout_for_service(name: str) -> Rollout:
 def rollout_item(rollout: Rollout, deploy_generation: str = "") -> dict[str, object]:
     item = asdict(rollout)
     item.pop("source_roots")
+    item.pop("deploy_excluded_roots")
+    item.pop("work_dir")
     deploy_generation_key = item.pop("deploy_generation_key")
     if deploy_generation and not deploy_generation_key:
         raise ValueError(f"{rollout.name} does not support a deploy-generation override")
-    item["config_map"] = (
-        json.dumps({deploy_generation_key: {"value": deploy_generation}}, separators=(",", ":"))
-        if deploy_generation
-        else ""
-    )
+    item["config"] = f"{deploy_generation_key}={deploy_generation}" if deploy_generation else ""
     return item
 
 
@@ -117,6 +119,22 @@ def workflow_payload(rollouts: Iterable[Rollout], deploy_generation: str = "") -
     }
 
 
+def deploys(rollout: Rollout, paths: tuple[str, ...]) -> bool:
+    return any(
+        any(path_is_under(path, root) for root in (rollout.work_dir, *rollout.source_roots))
+        and not any(path_is_under(path, root) for root in rollout.deploy_excluded_roots)
+        for path in paths
+    )
+
+
+def workflow_payload_for_paths(paths: Iterable[str]) -> dict[str, object]:
+    changed_paths = tuple(paths)
+    selected = rollouts_for_paths(changed_paths)
+    payload = workflow_payload(selected)
+    payload["deploy"] = {"include": [rollout_item(rollout) for rollout in selected if deploys(rollout, changed_paths)]}
+    return payload
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--service", help="select one rollout instead of reading changed paths from stdin")
@@ -126,11 +144,12 @@ def main() -> None:
     try:
         if args.service:
             selected = (rollout_for_service(args.service),)
+            payload = workflow_payload(selected, args.deploy_generation)
         else:
             if args.deploy_generation:
                 raise ValueError("--deploy-generation requires --service")
-            selected = rollouts_for_paths(line.strip() for line in sys.stdin if line.strip())
-        print(json.dumps(workflow_payload(selected, args.deploy_generation), separators=(",", ":")))
+            payload = workflow_payload_for_paths(line.strip() for line in sys.stdin if line.strip())
+        print(json.dumps(payload, separators=(",", ":")))
     except ValueError as error:
         parser.error(str(error))
 

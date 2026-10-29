@@ -64,7 +64,7 @@ import requests
 import warcio
 from fray.types import ResourceConfig
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 
 from experiments.baseline_collection.decode_warcs_clean import (
     HTTP_TIMEOUT,

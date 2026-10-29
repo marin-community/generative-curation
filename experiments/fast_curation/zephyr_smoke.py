@@ -19,7 +19,7 @@ import time
 
 from fray.types import ResourceConfig
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 
 logger = logging.getLogger(__name__)
 

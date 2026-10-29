@@ -43,7 +43,7 @@ from marin.generation.inference_v2 import InferenceV2Config, run_inference_v2
 from marin.transform.filter_by_token_length import FilterByTokenLengthConfig, filter_by_token_length
 from marin.transform.postprocess_extraction import PostProcessExtractionConfig, postprocess_extraction
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 from zephyr.readers import load_jsonl
 
 from experiments.rephraser.mathhelpforum_warc_scan import scan_step

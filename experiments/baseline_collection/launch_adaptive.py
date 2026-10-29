@@ -24,7 +24,7 @@ from iris.cluster.constraints import Constraint, ConstraintOp, WellKnownAttribut
 from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec, tpu_device
 from iris.rpc import job_pb2
 from marin.external_dependencies import TPU_INFERENCE_FORK_REQUIREMENT, VLLM_FORK_REQUIREMENT
-from rigging.filesystem import data_config
+from rigging.filesystem.cluster_config import data_config
 
 # Priority band name → proto enum. Used by --child-priority flag.
 PRIORITY_BAND_MAP = {

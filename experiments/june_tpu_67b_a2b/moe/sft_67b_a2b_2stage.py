@@ -39,7 +39,7 @@ checkpoint is read in-cluster from the CW ``s3://marin-us-east-02a`` (LOTA) mirr
 port needed. The coordinator must run in-cluster (the Mac can't reach cwlota.com).
 
 Submit (per stage, cw-us-east-02a, preemptible; MARIN_PREFIX must be s3://marin-us-east-02a/marin;
-AWS creds auto-injected in-pod via the iris-task-env secret -- do not forward AWS_*)::
+AWS credentials arrive through the submitter's file-delivered secret bundle)::
 
     cd ~/Documents/marin && source secrets.env   # or "$DC_AGENT_SECRET_ENV"
     export KUBECONFIG=~/.kube/coreweave-iris-gpu
@@ -114,8 +114,7 @@ _model = dataclasses.replace(
     use_array_stacked_blocks=True,
     qk_mult=_QK_MULT,
     max_seq_len=_SEQ,  # training seq len = model.max_seq_len; RoPE is position-computed (no param change)
-    # H100 GPU attention backend. gpu_fa4_cute (not gpu_fa4_thd) because sliding_window=2048 is a short
-    # window; thd only handles full-causal windows (canary_ferry.py maps thd -> window=2*seq to fake it).
+    # GPU attention backend for Blackwell targets.
     attention_implementation="gpu_fa4_cute",
     # Blocked-vocab (cut) cross-entropy: avoids materializing the [tokens, vocab] logits tile at seq32k
     # (~15.7 GiB/dev on the default full-logits GPU path).
@@ -164,8 +163,8 @@ _JOB2_DATASET = DatasetSpec(
 _SMOKE_STEPS: int = 8  # validation: clear the first jit_train_step at the target geometry and bank a few steps
 
 # Base checkpoint, read in-cluster from the CoreWeave s3://marin-us-east-02a (LOTA) mirror. No
-# cross-region port needed on CW (contrast the TPU-era mirror:// pre-stage). AWS creds are injected
-# in-pod via the iris-task-env secret; the tensorstore S3 reader lists step-42150 directly.
+# cross-region port needed on CW (contrast the TPU-era mirror:// pre-stage). Submitted storage
+# credentials use native AWS file discovery; tensorstore lists step-42150 directly.
 _BASE_CKPT: str = (
     "s3://marin-us-east-02a/marin/grug/"
     "moe_67b_a2b_d2560_ep1_rep8_bs1024_seq65536_sw2k_v4_2048_muon_cooldown_step39k-79ebf3/"

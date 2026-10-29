@@ -69,8 +69,8 @@ from marin.processing.classification.deduplication.fuzzy_dups import (
 )
 from marin.processing.classification.deduplication.fuzzy_minhash import compute_minhash_attrs_step
 from rigging.log_setup import configure_logging
+from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
 from zephyr.readers import load_parquet
 
 from experiments.baseline_collection.verified_dedup import (

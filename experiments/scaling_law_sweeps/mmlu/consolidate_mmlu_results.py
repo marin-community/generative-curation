@@ -50,7 +50,7 @@ import json
 import logging
 from collections import defaultdict
 
-from rigging.filesystem import filesystem as marin_filesystem
+from rigging.filesystem.factory import filesystem as marin_filesystem
 
 from experiments.scaling_law_sweeps.core_tasks.consolidate_results import (
     BUCKETS,

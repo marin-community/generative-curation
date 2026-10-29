@@ -24,7 +24,7 @@ import sys
 import fsspec
 from fray.types import ResourceConfig
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 
 WORKSPACE = "gs://marin-us-central2/scratch/provenance_10k"
 RES_SRC = "gs://marin-us-central2/extracted/dclm_400m_1x_10k_resiliparse-f0887f/*.jsonl.gz"
@@ -44,7 +44,7 @@ def probe(rec: dict) -> dict | None:
     if not url or not text:
         return None
     if _TARGETS is None:
-        from zephyr.execution import zephyr_worker_ctx
+        from zephyr.worker_context import zephyr_worker_ctx
 
         _TARGETS = zephyr_worker_ctx().get_shared(SHARED)
     label = _TARGETS.get(url)

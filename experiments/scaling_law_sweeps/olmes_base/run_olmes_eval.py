@@ -149,7 +149,7 @@ def main():
     except Exception:
         import traceback
 
-        from rigging.filesystem import filesystem as marin_filesystem
+        from rigging.filesystem.factory import filesystem as marin_filesystem
 
         err = f"HF env: {hf_env}\n\n{traceback.format_exc()}"
         try:

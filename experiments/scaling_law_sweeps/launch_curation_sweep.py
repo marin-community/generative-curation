@@ -49,7 +49,7 @@ from iris.cluster.types import (
 )
 from iris.rpc import job_pb2
 from marin.scaling_laws import pick_v5p_type
-from rigging.filesystem import data_config
+from rigging.filesystem.cluster_config import data_config
 
 # REGION_TO_DATA_BUCKET was removed from rigging post-merge; identical mapping (region ->
 # bare bucket name) now derived from the data config.

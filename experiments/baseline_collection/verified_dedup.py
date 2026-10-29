@@ -37,13 +37,16 @@ from marin.datakit.source_key import datakit_source_key
 from marin.execution.artifact import read_artifact
 from marin.execution.step_spec import StepSpec
 from marin.processing.classification.deduplication.cluster_dedup import ClusterDedupParams
-from marin.processing.classification.deduplication.cluster_verify import COUNTER_PREFIX, cluster_verify_step
+from marin.processing.classification.deduplication.cluster_verify import COUNTER_PREFIX
 from marin.processing.classification.deduplication.fuzzy_dups import FuzzyDupsAttrData
-from marin.processing.classification.deduplication.verify_fuzzy_dups import VerifiedFuzzyDupsAttrData
+from marin.processing.classification.deduplication.verify_fuzzy_dups import (
+    VerifiedFuzzyDupsAttrData,
+    cluster_verify_step,
+)
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from zephyr import counters
+from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
-from zephyr.execution import ZephyrContext
 from zephyr.readers import load_parquet
 
 from experiments.datakit.scripts import fuzzy_cluster_text, fuzzy_large_clusters

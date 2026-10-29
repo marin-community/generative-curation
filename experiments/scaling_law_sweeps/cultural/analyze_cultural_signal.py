@@ -33,7 +33,7 @@ import logging
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from rigging.filesystem import filesystem as marin_filesystem
+from rigging.filesystem.factory import filesystem as marin_filesystem
 
 from experiments.scaling_law_sweeps.cultural.consolidate_cultural_results import RESULTS_PREFIX
 from experiments.scaling_law_sweeps.cultural.cultural_tasks_set import SPEC_BY_NAME

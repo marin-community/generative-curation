@@ -59,7 +59,7 @@ from levanter.models.lm_model import LmHeadModel
 from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import TrainerConfig
 from levanter.utils.tree_utils import inference_mode
-from rigging.filesystem import filesystem as marin_filesystem
+from rigging.filesystem.factory import filesystem as marin_filesystem
 from rigging.timing import ExponentialBackoff, retry_with_backoff
 
 from experiments.scaling_law_sweeps.dclm_core.centering import compute_core

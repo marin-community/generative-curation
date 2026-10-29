@@ -162,7 +162,7 @@ def _counts(run: str, regions: list[str]) -> dict[str, dict[str, int]]:
     but counted by multiple heartbeat slots, so the heartbeat sum overcounts — these listings don't.
     O(WARCs); fine at 10k, will move to sharded counters for the 7M run.
     """
-    from rigging.filesystem import data_config
+    from rigging.filesystem.cluster_config import data_config
 
     region_to_bucket = {r: s.name for r, s in data_config().region_buckets.items()}
     client = _storage_client()

@@ -17,7 +17,7 @@ from marin.datakit.normalize import generate_id
 
 from experiments.baseline_collection import grid_corpora
 from experiments.baseline_collection.grid_corpora import Stage, done_marker, stage_shard_output
-from experiments.datakit.store.datakit_store import _ids_match, _load_cluster_table, _load_quality_table
+from experiments.datakit.store.shuffle_store import _ids_match, _load_cluster_table, _load_quality_table
 from experiments.fast_curation import swap_extractor
 from experiments.fast_curation.swap_extractor import (
     SwapResult,

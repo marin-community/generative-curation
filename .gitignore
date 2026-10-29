@@ -226,6 +226,8 @@ gha-creds-*.json
 **/*.jsonl
 !experiments/scaling_law_sweeps/dclm_core/custom_tasks/**/*.jsonl
 !experiments/scaling_law_sweeps/dclm_core/eval_meta_data.csv
+# Echo's judged search corpus is source, not a run artifact.
+!infra/marina/apps/echo/benchmarks/*.jsonl
 scr/*
 .weaver/
 
@@ -274,3 +276,10 @@ experiments/baseline_collection/pipeline_planner/web/data/
 # spec_explorer runtime cache (eval matrix, coverage duckdb, saved searches, downloaded shards)
 experiments/spec_explorer/cache/
 experiments/spec_explorer/**/.*_cache.json
+# Stamped into built artifacts by lib/iris/hatch_build.py; never tracked.
+lib/iris/src/iris/_build_info.py
+# Generated effective configurations for repository-owned evaluation campaigns.
+experiments/evaluation/campaigns/.launch-staging/
+experiments/evaluation/campaigns/.launch-snapshots/
+
+!experiments/post_training/task_curation/scripts/fixtures/*.jsonl

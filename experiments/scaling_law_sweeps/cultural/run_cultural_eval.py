@@ -31,7 +31,7 @@ import os
 import time
 import traceback
 
-from rigging.filesystem import filesystem as marin_filesystem
+from rigging.filesystem.factory import filesystem as marin_filesystem
 
 from experiments.scaling_law_sweeps.core_tasks.run_core_tasks_eval import _sync_cache
 

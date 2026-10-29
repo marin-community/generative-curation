@@ -42,7 +42,7 @@ import pyarrow.parquet as pq
 from fray.types import ResourceConfig
 from rigging.filesystem.storage_path import StoragePath
 from zephyr.dataset import Dataset, ShardInfo
-from zephyr.execution import ZephyrContext
+from zephyr.context import ZephyrContext
 
 from experiments.baseline_collection.decode_warcs_clean import _snapshot_of, _warc_path_hash
 from experiments.fast_curation import shard_worklist

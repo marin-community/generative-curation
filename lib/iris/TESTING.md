@@ -196,6 +196,10 @@ Docker tests use a separate `docker_cluster` fixture and are marked `docker`.
 
 ## Running Tests
 
+Run dashboard unit tests with `npm test` from `lib/iris/dashboard/`. These tests
+use the Node.js test runner with native TypeScript support, as in the Finelog
+dashboard. Run `npm run build:check` for Vue and TypeScript checks and the build.
+
 ```bash
 # All unit tests
 uv run --package marin-iris --group test pytest lib/iris/tests/
@@ -233,10 +237,6 @@ IRIS_SCREENSHOT_DIR=/tmp/shots uv run pytest lib/iris/tests/e2e/test_smoke.py -o
 
 # Cloud mode: connect to running cluster
 uv run pytest lib/iris/tests/e2e/test_smoke.py -m requires_cluster --iris-controller-url http://localhost:8080 -o "addopts="
-
-# Cloud mode: full lifecycle (start cluster, then pass URL to pytest)
-# Step 1: iris --cluster=ci-gcp-smoke cluster start-smoke --label-prefix my-test --url-file /tmp/url --wait-for-workers 1
-# Step 2: uv run pytest lib/iris/tests/e2e/test_smoke.py -m requires_cluster --iris-controller-url "$(cat /tmp/url)" -o "addopts="
 
 # K8s runtime tests (requires a running cluster — kind, k3d, minikube, etc.)
 uv run pytest lib/iris/tests/e2e/test_coreweave_live_kubernetes_runtime.py \

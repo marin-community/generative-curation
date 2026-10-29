@@ -77,7 +77,7 @@ def build_cache(cache_dir: str) -> tuple[list[str], list[tuple[str, str]]]:
 
 def upload_cache(cache_dir: str, gcs_dir: str) -> int:
     """Recursively upload the populated cache dir to a GCS prefix. Returns file count."""
-    from rigging.filesystem import filesystem
+    from rigging.filesystem.factory import filesystem
 
     fs = filesystem("gcs")
     dest = gcs_dir.rstrip("/")
