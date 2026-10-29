@@ -115,7 +115,7 @@ def main() -> None:
     ctx = ZephyrContext(
         name="harrier-embed-lpv11",
         resources=ResourceConfig.with_tpu(a.tpu, cpu=8, ram="64g", disk="64g"),
-        coordinator_resources=ResourceConfig(cpu=1, ram="8g", preemptible=False),
+        coordinator_resources=ResourceConfig(cpu=2, ram="32g", preemptible=False),
         max_workers=a.max_workers,
     )
     ctx.execute(Dataset.from_list(todo).map_shard(_embed_files(a.out)), verbose=True)
