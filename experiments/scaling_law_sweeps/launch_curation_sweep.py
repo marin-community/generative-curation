@@ -25,6 +25,7 @@ Usage (from inside an iris parent job, normally launched as):
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import logging
 import os
 import time
@@ -47,6 +48,7 @@ from iris.cluster.types import (
     tpu_device,
 )
 from iris.rpc import job_pb2
+from marin.scaling_laws import pick_v5p_type
 from rigging.filesystem import data_config
 
 # REGION_TO_DATA_BUCKET was removed from rigging post-merge; identical mapping (region ->
@@ -103,6 +105,8 @@ def submit_one(
     force_primary_tpu: str | None = None,
     results_prefix: str | None = None,
     seed: int = 0,
+    child_preemptible: bool = True,
+    canonical_summary: bool = True,
 ) -> str:
     """Submit one PlannedRun as an iris TPU job. Returns the iris job id.
 
@@ -159,6 +163,7 @@ def submit_one(
         wandb_mode,
         *(("--run-suffix", run_suffix) if run_suffix else ()),
         *(("--seed", str(seed)) if seed else ()),
+        *(() if canonical_summary else ("--no-canonical-summary",)),
         "--wandb-project",
         wandb_project,
         "--wandb-entity",
@@ -226,8 +231,12 @@ def submit_one(
             mode=1,  # CONSTRAINT_MODE_PREFERRED (soft)
         )
 
+    # child_preemptible=False targets RESERVED pools (e.g. tpu_v4-reserved_* in
+    # us-central2): those workers are non-preemptible, and the default True
+    # constraint excludes them — which is why reserved pools show zero demand
+    # from this fleet. Reserve capacity is precious; force it only deliberately.
     constraints = [
-        preemptible_constraint(True),
+        preemptible_constraint(child_preemptible),
         region_constraint,
     ]
     # If the v4 and v5p TPU types differ (the common case), add a constraint
@@ -413,6 +422,7 @@ def submit_all(
     skip_if_done: bool = True,
     wave_size: int | None = None,
     wave_delay: float = 360.0,
+    v5p_memory_sized: bool = False,
     **submit_kwargs,
 ) -> tuple[list[str], list[curation_plan.PlannedRun]]:
     """Submit all plans, optionally in throttled waves. Iris queues what can't schedule.
@@ -426,6 +436,9 @@ def submit_all(
     and the tail gets 429'd to death: measured on the lambda=0.01 launch, 72 simultaneous
     children killed 14 of them outright, concentrated on multi-host cells where one rate-limited
     host takes down the whole gang. `None` keeps the old eager behaviour for small launches.
+
+    `v5p_memory_sized` pins each child to its plan's own `v5p_tpu` (set by the caller to the smallest
+    v5p that fits the plan's memory) instead of the v4-mirrored variant list.
 
     Returns (submitted_job_ids, skipped_plans).
     """
@@ -471,7 +484,10 @@ def submit_all(
             )
             time.sleep(wave_delay)
         try:
-            job_id = submit_one(client, plan, tracker_prefix=tracker_prefix, **submit_kwargs)
+            kwargs = dict(submit_kwargs)
+            if v5p_memory_sized:
+                kwargs["force_primary_tpu"] = plan.v5p_tpu
+            job_id = submit_one(client, plan, tracker_prefix=tracker_prefix, **kwargs)
             submitted.append(job_id)
             logger.info("[%d/%d] submitted %s → %s", i + 1, len(plans), plan.run_name_core, job_id)
         except Exception as e:
@@ -592,6 +608,20 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Print plan, do not submit.",
     )
     parser.add_argument(
+        "--v5p-memory-sized",
+        action="store_true",
+        help="Run every child on the smallest v5p slice that fits its memory estimate, with no v4/v6e "
+        "variants. For grids pinned to a v5p-only region, where the default v4-mirrored shapes "
+        "(v5p-32/64 for mid-size cells) only slow scheduling.",
+    )
+    parser.add_argument(
+        "--wave-size",
+        type=int,
+        default=None,
+        help="Submit this many children, then sleep --wave-delay seconds (HF Hub cold-start cap).",
+    )
+    parser.add_argument("--wave-delay", type=float, default=360.0)
+    parser.add_argument(
         "--no-keep-alive",
         action="store_true",
         help="Skip the post-submit `while True: sleep(3600)`. Useful for testing the coordinator outside iris.",
@@ -694,6 +724,9 @@ def main(argv: list[str] | None = None) -> None:
     if args.max_count is not None:
         plans = plans[: args.max_count]
 
+    if args.v5p_memory_sized:
+        plans = [dataclasses.replace(p, v5p_tpu=pick_v5p_type(p.estimated_memory_bytes)) for p in plans]
+
     if args.dry_run:
         curation_plan.print_dry_run(plans)
         return
@@ -732,6 +765,9 @@ def main(argv: list[str] | None = None) -> None:
         run_suffix=args.run_suffix,
         wandb_mode=args.wandb_mode,
         force_primary_tpu=args.force_primary_tpu,
+        v5p_memory_sized=args.v5p_memory_sized,
+        wave_size=args.wave_size,
+        wave_delay=args.wave_delay,
     )
     logger.info(
         "Result: %d submitted, %d skipped (already done), %d failed",

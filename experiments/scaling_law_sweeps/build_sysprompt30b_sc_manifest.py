@@ -1,0 +1,205 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Write the manifest of every system-prompt model copied to Stanford SC, with its GCS source.
+
+Each SC model directory is a HuggingFace export copied from
+`gs://marin-us-central1/checkpoints/isoflop-curation/<run>/hf/step-<final>/`. This script lists
+every one with its SC path, GCS source, training condition and the GCS md5 of its weights,
+so a later release (for example a HuggingFace model collection) can be assembled from GCS
+without SC. Writes Markdown to the local repo and the same file to GCS.
+
+    uv run python experiments/scaling_law_sweeps/build_sysprompt30b_sc_manifest.py
+"""
+
+import base64
+import dataclasses
+
+import fsspec
+
+BUCKET = "gs://marin-us-central1/checkpoints/isoflop-curation"
+SC_ROOT = "/juice2/scr2/nlp/personal-rm/dclm_sysprompts/models"
+LOCAL_OUT = "experiments/scaling_law_sweeps/SYSPROMPT30B_MODELS_ON_SC.md"
+GCS_OUT = f"{BUCKET}/SYSPROMPT30B_MODELS_ON_SC.md"
+ARM_NAME = {
+    "A": "sysprompt",
+    "B": "token-matched",
+    "C": "doc-matched",
+    "D": "mix50",
+    "AM": "sysprompt-masked",
+    "E": "cooldown",
+}
+P = "curation-sysprompt30b"
+
+
+@dataclasses.dataclass(frozen=True)
+class Model:
+    group: str
+    sc_dir: str
+    run: str
+    params: str
+    tokens: str
+    note: str = ""
+
+
+def models() -> list[Model]:
+    out = []
+    for arm in "ABCD":
+        out.append(
+            Model(
+                "998M compute-optimal (9e19)",
+                ARM_NAME[arm],
+                f"{P}_998m_9e19_{arm}-expFM_natural-9e+19-d1536-L16-B64",
+                "998M",
+                "~14.8B, 1 epoch",
+            )
+        )
+    ladder = [
+        ("210m", "210m_3e18", "-expFM_natural-3e+18-d640-L7-B16", "210M", "~3.0B"),
+        ("358m", "358m_9e18", "-expFM_natural-9e+18-d896-L10-B32", "358M", "~4.7B"),
+        ("447m", "447m_1p8e19", "-expFM_natural-2e+19-d1024-L11-B32", "447M", "~7.2B"),
+        ("669m", "669m_3e19", "-expFM_natural-3e+19-d1280-L13-B32", "669M", "~7.7B"),
+    ]
+    for rung, tag, suffix, params, tok in ladder:
+        for arm in "ABCD":
+            out.append(
+                Model(
+                    "Scale ladder, compute-optimal",
+                    f"ladder/{rung}/{ARM_NAME[arm]}",
+                    f"{P}_{tag}_{arm}{suffix}",
+                    params,
+                    f"{tok}, 1 epoch",
+                )
+            )
+    de = [
+        ("C", "-B16-sw-lr1x"),
+        ("A", "-B32-sw-lr1x"),
+        ("AM", "-B32-sw-lr1x"),
+        ("D", "-B16-sw-lr1x-b2-0p999"),
+        ("E", "-B32-sw-lr1x-b2-0p999"),
+    ]
+    for arm, suffix in de:
+        out.append(
+            Model(
+                "447M data-efficient, best of sweep",
+                f"data_efficient_447m/{ARM_NAME[arm]}",
+                f"{P}_447m_9e18_{arm}-expFM_natural-9e+18-d1024-L11{suffix}",
+                "447M",
+                "~3.6B, 1 epoch",
+            )
+        )
+    for ep, budget, batch in ((2, "2e+19", 32), (4, "4e+19", 64), (8, "7e+19", 128)):
+        for arm in "CDA":
+            out.append(
+                Model(
+                    "447M multi-epoch (same 3.6B tokens)",
+                    f"epochs_447m/{ep}ep/{ARM_NAME[arm]}",
+                    f"{P}_447m_9e18_{arm}_ep{ep}-expFM_natural-{budget}-d1024-L11-B{batch}",
+                    "447M",
+                    f"~{3.6 * ep:.1f}B processed, {ep} epochs",
+                )
+            )
+    for seed in (0, 1, 2):
+        for arm in "CDA":
+            suf = "" if seed == 0 else f"-s{seed}"
+            out.append(
+                Model(
+                    "998M data-efficient",
+                    f"data_efficient_998m/seed{seed}/{ARM_NAME[arm]}",
+                    f"{P}_998m_4p8e19_{arm}-expFM_natural-5e+19-d1536-L16-B32{suf}",
+                    "998M",
+                    "~7.8B, 1 epoch",
+                    f"seed {seed}",
+                )
+            )
+    return out
+
+
+def final_hf(fs, run: str) -> tuple[str, str, int]:
+    """(gcs dir of the last hf export, weights md5 hex, weights bytes)."""
+    base = f"{BUCKET}/{run}/hf".removeprefix("gs://")
+    steps = sorted(fs.ls(base), key=lambda p: int(p.rsplit("step-", 1)[1]))
+    d = steps[-1]
+    info = fs.info(f"{d}/model.safetensors")
+    return "gs://" + d, base64.b64decode(info["md5Hash"]).hex(), info["size"]
+
+
+def main() -> None:
+    fs = fsspec.filesystem("gcs")
+    rows = []
+    for m in models():
+        src, md5, size = final_hf(fs, m.run)
+        rows.append((m, src, md5, size))
+    lines = [
+        "# System-prompt pretraining models on SC",
+        "",
+        f"Every model below is a HuggingFace checkpoint under `{SC_ROOT}/`, copied from the GCS",
+        "directory in its row and verified by md5 on transfer. GCS is the durable copy: build any",
+        "release (for example a HuggingFace collection) from the GCS paths, which this file lists in full.",
+        "Generated by `experiments/scaling_law_sweeps/build_sysprompt30b_sc_manifest.py`; also stored at",
+        f"`{GCS_OUT}`.",
+        "",
+        "Training condition by directory name: `doc-matched` no prompts (control); `token-matched` no prompts,",
+        "extra documents to match sysprompt's tokens; `mix50` prompt on a doc-id-hashed half of documents;",
+        "`sysprompt` prompt on every document; `sysprompt-masked` same as sysprompt with no loss on prompt",
+        "tokens; `cooldown` prompts for the first 80% of documents, bare last 20%. Prompt wrapper:",
+        "`<|start_header_id|>system<|end_header_id|>\\n\\n{prompt}<|eot_id|>{document}`. Tokenizer:",
+        "Llama-3.1 (vocab 128,256). Architecture: Qwen3 with Llama-3 rotary embeddings, sequence length 4096.",
+        "",
+        "Loading any of them:",
+        "",
+        "```python",
+        "from transformers import AutoModelForCausalLM, AutoTokenizer",
+        f'path = "{SC_ROOT}/data_efficient_998m/seed0/mix50"',
+        "model = AutoModelForCausalLM.from_pretrained(path)",
+        "tok = AutoTokenizer.from_pretrained(path)",
+        "```",
+        "",
+        "Reports: `SYSPROMPT30B_LADDER.md`, `SYSPROMPT30B_DATA_EFFICIENT_447M.md`,",
+        "`SYSPROMPT30B_EPOCHS_AND_1B.md` (all in `experiments/scaling_law_sweeps/`).",
+        "",
+    ]
+    group = None
+    for m, src, md5, _ in rows:
+        if m.group != group:
+            group = m.group
+            lines += [
+                "",
+                f"## {group}",
+                "",
+                "| SC directory | params | training tokens | GCS source | weights md5 |",
+                "|---|---|---|---|---|",
+            ]
+        tok = m.tokens + (f", {m.note}" if m.note else "")
+        lines.append(f"| `{m.sc_dir}` | {m.params} | {tok} | `{src}` | `{md5}` |")
+    lines += [
+        "",
+        "## Also on SC",
+        "",
+        "- `examples/examples.md`, `examples/examples.jsonl`: sampled training prompts with document excerpts.",
+        "",
+        "## Removed from SC to make room (2026-10-19), still on GCS",
+        "",
+        "Verified file-by-file by md5 against GCS before deletion.",
+        "",
+        "- DCLM-30B source corpus, 240 parts, 50.4 GB (was `personal-rm/dclm/parts/`):",
+        "  `gs://marin-us-central1/sysprompt_pretrain/dclm30b/corpus/parts/`. `dclm/manifest.json.gz`,",
+        "  `spec.json` and `state.json` were kept; restore the parts to the same path to keep the labeling",
+        "  pipeline's path-based spec hash.",
+        "- Three Qwen3-1.7B extraction-distillation checkpoints (were under `personal-rm/small-rephraser/small-rephraser/models/`):",
+        "  `gs://marin-us-east5/checkpoints/qwen3-1.7b-hq-distill-bal350k-proxy100pct-lr7e-6-bs128-mhfix-27b106/hf/step-5063`",
+        "  (also eu-west4), `gs://marin-eu-west4/checkpoints/qwen3-1.7b-hq-distill-bal350k-proxy100pct-lr1e-5-bs512-v6e32-9641bd/hf/step-1265`,",
+        "  `gs://marin-eu-west4/checkpoints/qwen3-1.7b-hq-distill-bal350k-proxy100pct-lr7e-6-bs512-v6e32-5f32ec/hf/step-1265`.",
+        "",
+    ]
+    text = "\n".join(lines)
+    with open(LOCAL_OUT, "w") as f:
+        f.write(text)
+    with fsspec.open(GCS_OUT, "w") as f:
+        f.write(text)
+    total = sum(r[3] for r in rows)
+    print(f"{len(rows)} models, {total / 1e9:.1f} GB of weights; wrote {LOCAL_OUT} and {GCS_OUT}")
+
+
+if __name__ == "__main__":
+    main()
