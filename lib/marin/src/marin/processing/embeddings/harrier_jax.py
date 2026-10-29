@@ -106,12 +106,21 @@ class HarrierJaxEmbedder:
         With ``truncate``, inputs keep their first ``max_tokens`` tokens (as TEI's auto-truncation does);
         without it, longer inputs raise.
         """
-        config = self.config
-        output = np.empty((len(texts), config.dimensions), dtype=np.float32)
         if not texts:
+            return np.empty((0, self.config.dimensions), dtype=np.float32)
+        return self.embed_token_ids(self.tokenize(texts, truncate=truncate))
+
+    def tokenize(self, texts: list[str], truncate: bool = False) -> list[list[int]]:
+        """Token ids ``embed`` would use; lets callers tokenize off the device thread."""
+        return self.tokenizer(texts, padding=False, truncation=truncate, max_length=self.config.max_tokens)["input_ids"]
+
+    def embed_token_ids(self, token_ids: list[list[int]]) -> np.ndarray:
+        """Return float32, L2-normalized vectors for pre-tokenized inputs, in input order."""
+        config = self.config
+        output = np.empty((len(token_ids), config.dimensions), dtype=np.float32)
+        if not token_ids:
             return output
 
-        token_ids = self.tokenizer(texts, padding=False, truncation=truncate, max_length=config.max_tokens)["input_ids"]
         lengths = [len(ids) for ids in token_ids]
         if min(lengths) == 0 or max(lengths) > config.max_tokens:
             raise ValueError(f"Harrier input must contain 1 to {config.max_tokens} tokens")

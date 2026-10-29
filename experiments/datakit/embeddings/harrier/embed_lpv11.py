@@ -13,11 +13,13 @@ with an existing output are skipped, so the job is resumable.
 """
 
 import argparse
+import concurrent.futures
 import gzip
 import json
 import logging
 import os
 import time
+from collections import deque
 from collections.abc import Iterator
 
 import numpy as np
@@ -44,6 +46,9 @@ SOURCE = (
     "deduped_c075_decon-full-val-pooldf1000-codedf100"
 )
 EMBED_CHUNK_DOCS = 4_096
+# Chunks tokenized ahead of the device; the fast tokenizer releases the GIL, so this overlaps the TPU.
+TOKENIZE_AHEAD = 2
+WORKER_CPUS = 32
 SCHEMA = pa.schema([("record_id", pa.string()), ("embedding", pa.list_(pa.int8(), HARRIER_DIM))])
 
 
@@ -59,10 +64,14 @@ def _config() -> HarrierJaxConfig:
     )
 
 
-def _read_jsonl(path: str) -> Iterator[dict]:
+def _read_shard(path: str) -> tuple[list[str], list[str]]:
+    ids, texts = [], []
     with StoragePath(path).open("rb") as raw, gzip.open(raw, "rt", encoding="utf-8") as fh:
         for line in fh:
-            yield json.loads(line)
+            record = json.loads(line)
+            ids.append(record["doc_id"])
+            texts.append(record["text"][:HARRIER_MAX_RAW_TEXT_CHARS])
+    return ids, texts
 
 
 def _output_path(out: str, source: str) -> str:
@@ -71,28 +80,41 @@ def _output_path(out: str, source: str) -> str:
 
 def _embed_files(out: str):
     def run(paths: Iterator[str], shard: ShardInfo) -> Iterator[dict]:
+        # Zephyr runs this in a forked subprocess, where the tokenizers library turns its thread pool off.
+        os.environ["TOKENIZERS_PARALLELISM"] = "true"
         embedder = load_harrier_jax(_config())
-        for path in paths:
-            start = time.time()
-            ids, texts, chunks = [], [], []
-            for record in _read_jsonl(path):
-                ids.append(record["doc_id"])
-                texts.append(record["text"][:HARRIER_MAX_RAW_TEXT_CHARS])
-            for i in range(0, len(texts), EMBED_CHUNK_DOCS):
-                chunks.append(quantize_to_int8(embedder.embed(texts[i : i + EMBED_CHUNK_DOCS], truncate=True)))
-            vectors = np.concatenate(chunks) if chunks else np.empty((0, HARRIER_DIM), np.int8)
-            table = pa.table(
-                {
-                    "record_id": pa.array(ids, pa.string()),
-                    "embedding": pa.FixedSizeListArray.from_arrays(pa.array(vectors.reshape(-1)), HARRIER_DIM),
-                },
-                schema=SCHEMA,
-            )
-            with StoragePath(_output_path(out, path)).open("wb") as fh:
-                pq.write_table(table, fh, compression="zstd")
-            seconds = time.time() - start
-            logger.info("embedded %s: %d docs in %.0fs (%.1f docs/s)", path, len(ids), seconds, len(ids) / seconds)
-            yield {"file": os.path.basename(path), "docs": len(ids), "seconds": seconds}
+        paths = list(paths)
+        with concurrent.futures.ThreadPoolExecutor(TOKENIZE_AHEAD + 1) as pool:
+            next_read = pool.submit(_read_shard, paths[0]) if paths else None
+            for n, path in enumerate(paths):
+                start = time.time()
+                ids, texts = next_read.result()
+                next_read = pool.submit(_read_shard, paths[n + 1]) if n + 1 < len(paths) else None
+                starts = list(range(0, len(texts), EMBED_CHUNK_DOCS))
+                pending = deque(
+                    pool.submit(embedder.tokenize, texts[i : i + EMBED_CHUNK_DOCS], truncate=True)
+                    for i in starts[:TOKENIZE_AHEAD]
+                )
+                chunks = []
+                for k in range(len(starts)):
+                    token_ids = pending.popleft().result()
+                    if k + TOKENIZE_AHEAD < len(starts):
+                        i = starts[k + TOKENIZE_AHEAD]
+                        pending.append(pool.submit(embedder.tokenize, texts[i : i + EMBED_CHUNK_DOCS], truncate=True))
+                    chunks.append(quantize_to_int8(embedder.embed_token_ids(token_ids)))
+                vectors = np.concatenate(chunks) if chunks else np.empty((0, HARRIER_DIM), np.int8)
+                table = pa.table(
+                    {
+                        "record_id": pa.array(ids, pa.string()),
+                        "embedding": pa.FixedSizeListArray.from_arrays(pa.array(vectors.reshape(-1)), HARRIER_DIM),
+                    },
+                    schema=SCHEMA,
+                )
+                with StoragePath(_output_path(out, path)).open("wb") as fh:
+                    pq.write_table(table, fh, compression="zstd")
+                seconds = time.time() - start
+                logger.info("embedded %s: %d docs in %.0fs (%.1f docs/s)", path, len(ids), seconds, len(ids) / seconds)
+                yield {"file": os.path.basename(path), "docs": len(ids), "seconds": seconds}
 
     return run
 
@@ -105,8 +127,11 @@ def main() -> None:
     ap.add_argument("--tpu", required=True, help="TPU variant per worker, e.g. v4-8.")
     ap.add_argument("--max-workers", type=int, default=1)
     ap.add_argument("--limit-files", type=int, help="Embed only the first N source shards (pilots).")
+    ap.add_argument("--files", nargs="+", help="Embed only these source shard names (pilots).")
     a = ap.parse_args()
     files = sorted(str(m) for m in StoragePath(f"{a.source}/data-*.jsonl.gz").glob())[: a.limit_files]
+    if a.files:
+        files = [f for f in files if os.path.basename(f) in set(a.files)]
     done = {str(m) for m in StoragePath(f"{a.out}/*.parquet").glob()}
     todo = [f for f in files if _output_path(a.out, f) not in done]
     logger.info("%d of %d shards left; int8 scale %.6f (range %.2f)", len(todo), len(files), QUANT_SCALE, QUANT_RANGE)
@@ -114,7 +139,7 @@ def main() -> None:
         return
     ctx = ZephyrContext(
         name="harrier-embed-lpv11",
-        resources=ResourceConfig.with_tpu(a.tpu, cpu=8, ram="64g", disk="64g"),
+        resources=ResourceConfig.with_tpu(a.tpu, cpu=WORKER_CPUS, ram="64g", disk="64g"),
         coordinator_resources=ResourceConfig(cpu=2, ram="32g", preemptible=False),
         max_workers=a.max_workers,
     )
