@@ -213,17 +213,18 @@ def _count_child_states(client: IrisClient, submitted_job_ids: list[str]) -> tup
             from iris.rpc import job_pb2
 
             job_id = JobName.from_wire(job_id_str)
-            status = client.status(job_id)
-            if status.state == job_pb2.JOB_STATE_RUNNING:
+            # gencur/paper-asrun: the 2026-11-02 job_state fix, on this tree's client. ``job_state`` is the
+            # lightweight state-only RPC and returns the proto ``job_pb2.JobState`` int here (post-merge
+            # clients return a StrEnum and have no ``status(job_id)``). Unschedulable children count as failed.
+            state = client.job_state(job_id)
+            if state == job_pb2.JOB_STATE_RUNNING:
                 running += 1
-            elif status.state == job_pb2.JOB_STATE_SUCCEEDED:
+            elif state == job_pb2.JOB_STATE_SUCCEEDED:
                 continue
-            elif status.state == job_pb2.JOB_STATE_PENDING:
-                pending += 1
-            elif status.state in (job_pb2.JOB_STATE_FAILED, job_pb2.JOB_STATE_KILLED):
+            elif state in (job_pb2.JOB_STATE_FAILED, job_pb2.JOB_STATE_KILLED, job_pb2.JOB_STATE_UNSCHEDULABLE):
                 failed += 1
             else:
-                pending += 1  # building, etc. count as pending
+                pending += 1  # pending, building, worker_failed (retrying), unspecified
         except Exception:
             pending += 1  # if we can't query, assume pending
     return running, pending, failed
