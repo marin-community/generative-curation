@@ -258,7 +258,9 @@ def _validate_train_urls(train_paths: list[str], warn):
     Validates the training data URLs to ensure they do not contain forbidden patterns.
     Raises a ValueError if a forbidden pattern is found.
     """
-    for url_to_check in train_paths:
+    for item in train_paths:
+        # gencur/paper-asrun compat: executor-era configs pass InputName placeholders; check their name (as-run).
+        url_to_check = item if isinstance(item, str) else (item.name or "")
         # \b doesn't work because of underscores
         if re.search(r"[^a-zA-Z]test[^a-zA-Z]", url_to_check) or re.search(r"validation", url_to_check):
             if warn:

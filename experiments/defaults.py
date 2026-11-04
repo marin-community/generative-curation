@@ -3,7 +3,15 @@
 
 """
 This file represents the best practices for each stage of the pipeline.
+
+gencur/paper-asrun compat: only the imports are patched, so the module imports at this tag. The
+tokenization helpers run as before; the training, SFT and validation-set helpers reference names that
+upstream removed (LMMixtureDatasetConfig, lm_data_config, add_validation_sets_to_mixture, TokenizerStep,
+experiments.paloma) and fail with NameError if called. The paper trained through
+experiments/scaling_law_sweeps/run_curation_train_standalone.py instead.
 """
+
+from __future__ import annotations
 
 import dataclasses
 import logging
@@ -18,13 +26,9 @@ from fray.types import ResourceConfig
 from haliax.partitioning import ResourceAxis
 from haliax.quantization import QuantizationConfig
 from levanter.checkpoint import CheckpointerConfig
-from levanter.data.text import (
-    DEFAULT_LM_DATA_SHUFFLE,
-    LmDatasetFormatBase,
-    LMMixtureDatasetConfig,
-    PreferenceLmDataConfig,
-    TextLmDatasetFormat,
-)
+from levanter.data.text.datasets import DEFAULT_LM_DATA_SHUFFLE
+from levanter.data.text.formats import LmDatasetFormatBase, TextLmDatasetFormat
+from levanter.data.text.preference import PreferenceLmDataConfig
 from levanter.eval_harness import LmEvalHarnessConfig
 from levanter.main.train_dpo import TrainDpoConfig
 from levanter.main.train_lm import TrainLmConfig
@@ -34,7 +38,6 @@ from levanter.optim.config import AdamConfig
 from levanter.schedule import BatchSchedule
 from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import DEFAULT_JAX_CONFIG, TrainerConfig
-from levanter.utils import fsspec_utils
 from levanter.utils.mesh import MeshConfig
 from marin.datakit.download.huggingface import DownloadConfig, download_hf
 from marin.evaluation.evaluation_config import EvalTaskConfig, convert_to_levanter_task_config
@@ -48,14 +51,7 @@ from marin.execution.executor import (
     versioned,
 )
 from marin.execution.remote import remote
-from marin.processing.tokenize import (
-    HfDatasetSpec,
-    TokenizeConfig,
-    TokenizerStep,
-    add_validation_sets_to_mixture,
-    lm_data_config,
-    tokenize,
-)
+from marin.processing.tokenize import HfDatasetSpec, TokenizeConfig, tokenize
 from marin.processing.tokenize.tokenize import HfTokenizeConfig, TokenizeConfigBase
 from marin.training.training import (
     TrainDpoOnPodConfig,
@@ -65,7 +61,7 @@ from marin.training.training import (
 )
 
 from experiments.evals.task_configs import CORE_TASKS
-from experiments.paloma import paloma_raw_validation_sets, paloma_tokenized
+from experiments.fsspec_paths import fsspec_exists
 from experiments.simple_dpo_config import SimpleDPOConfig
 from experiments.simple_sft_config import SimpleSFTConfig
 from experiments.simple_train_config import SimpleTrainConfig
@@ -257,7 +253,7 @@ def default_tokenize(
         isinstance(dataset, str)
         and not _is_hf_bucket_path(dataset)
         and dataset.count("/") == 1
-        and not fsspec_utils.exists(dataset)
+        and not fsspec_exists(dataset)
     ):
         config = HfTokenizeConfig(
             id=dataset,
