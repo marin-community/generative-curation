@@ -62,6 +62,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from jax.sharding import Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
+from levanter.data.text.formats import TextLmDatasetFormat
+from levanter.tokenizers import load_tokenizer
+from marin.processing.tokenize._core import text_preprocessor
 
 from experiments.baseline_collection import grid_corpora
 from experiments.baseline_collection.grid_corpora import (
@@ -74,6 +77,7 @@ from experiments.baseline_collection.grid_corpora import (
     Stage,
     assign_shards,
     counts_output,
+    done_marker,
     list_shards,
     output_stem,
     pending_shards,
@@ -84,8 +88,9 @@ from experiments.baseline_collection.grid_corpora import (
     stage_shard_output,
     write_done,
 )
+from experiments.baseline_collection.grid_topic_reuse import TOPIC_COLUMN, prefill_path
 from experiments.datakit.cluster.quality.fast_transformer.artifact import BUCKET_EDGES
-from experiments.fsspec_paths import fsspec_glob
+from experiments.fsspec_paths import fsspec_exists, fsspec_glob
 
 logger = logging.getLogger(__name__)
 
@@ -177,8 +182,14 @@ def load_topic(max_length: int, mesh: Mesh):
         mesh once (the model is 137M, it fits anywhere) so each sharded batch
         finds them locally instead of being broadcast per call.
     """
-    from experiments.baseline_collection.weborganizer_gte_jax import extract_params, to_device
-    from experiments.baseline_collection.weborganizer_topic_smoke import URL_MODEL, load_model
+    from experiments.baseline_collection.weborganizer_gte_jax import (  # noqa: PLC0415  # deferred: see load_topic
+        extract_params,
+        to_device,
+    )
+    from experiments.baseline_collection.weborganizer_topic_smoke import (  # noqa: PLC0415  # deferred: see load_topic
+        URL_MODEL,
+        load_model,
+    )
 
     config, tokenizer, hf_model = load_model(URL_MODEL)
     label_names = [config.id2label[i] for i in range(config.num_labels)]
@@ -197,13 +208,46 @@ def score_topic(docs: ShardDocs, params, tokenizer, max_length: int, mesh: Mesh)
     Returns:
         ``(topics, probs, token_lengths)`` as numpy arrays in input row order.
     """
-    from experiments.baseline_collection.weborganizer_topic_label import score_bucketed
-    from experiments.baseline_collection.weborganizer_topic_smoke import Doc, _render, _softmax
+    from experiments.baseline_collection.weborganizer_topic_label import (  # noqa: PLC0415  # deferred: see load_topic
+        score_bucketed,  # deferred: see load_topic
+    )
+    from experiments.baseline_collection.weborganizer_topic_smoke import (  # noqa: PLC0415  # deferred: see load_topic
+        Doc,
+        _render,
+        _softmax,
+    )
 
     pages = _render([Doc(url=url, text=text) for url, text in zip(docs.urls, docs.texts, strict=True)], True)
     logits, token_lengths = score_bucketed(params, tokenizer, pages, max_length, mesh, None)
     probs = _softmax(logits)
     return logits.argmax(-1), probs.max(-1), token_lengths
+
+
+def prefilled_topic(prefill: str, shard: str, docs: ShardDocs, params, tokenizer, max_length: int, mesh: Mesh):
+    """:func:`score_topic`, running the model only on docs the prefill has no reusable label for.
+
+    The prefill (``grid_topic_reuse build``) carries another grid's labels for docs whose ``(id, url)``
+    matches; its rows must line up with this shard's exactly, which the id check enforces.
+    """
+    with fsspec.open(prefill_path(prefill, shard), "rb") as fh:
+        table = pq.read_table(fh)
+    if table.column("id").to_pylist() != docs.ids:
+        raise RuntimeError(f"{shard}: prefill ids do not match the shard row for row")
+    hit = table.column("hit").to_numpy(zero_copy_only=False)
+    topics = table.column(TOPIC_COLUMN).to_numpy().astype(np.int64)
+    probs = table.column("topic_prob").to_numpy().astype(np.float32)
+    lengths = table.column("token_length").to_numpy().astype(np.int64)
+    miss = np.flatnonzero(~hit)
+    if miss.size:
+        subset = ShardDocs(
+            ids=[docs.ids[i] for i in miss],
+            native_ids=[docs.native_ids[i] for i in miss],
+            urls=[docs.urls[i] for i in miss],
+            texts=[docs.texts[i] for i in miss],
+        )
+        topics[miss], probs[miss], lengths[miss] = score_topic(subset, params, tokenizer, max_length, mesh)
+    logger.info("%s: %d/%d topic labels reused, %d scored", shard, len(hit) - miss.size, len(hit), miss.size)
+    return topics, probs, lengths
 
 
 def load_quality(model_dir: str):
@@ -216,16 +260,31 @@ def load_quality(model_dir: str):
     those fixed edges mean the same quality level across content types. Digitizing
     a raw score against them silently mis-buckets, worst at the tails.
 
+    Since datakit PR #9694 the scorer takes the tokenize stage's token ids rather than
+    text, so this also builds that stage's encoder once (``encode_texts`` would reload
+    the tokenizer per call). Begin/middle/end windows are then 512 *tokens* of the
+    whole-document ids (BOS/EOS included) instead of the 2,000-character windows the
+    pre-October grids were scored with; the calibration in the model dir is applied
+    unchanged, as ``calibrate.py`` does.
+
     Returns:
-        ``(scorer, xk, yk)`` — the piecewise-linear knots map raw to calibrated.
+        ``(scorer, encode, xk, yk)`` — ``encode`` maps texts to token-id lists; the
+        piecewise-linear knots map raw to calibrated.
     """
-    from experiments.datakit.cluster.quality.fast_transformer.scorer import load_pooled_scorer
+    from experiments.datakit.cluster.quality.fast_transformer.scorer import (  # noqa: PLC0415  # deferred: see load_topic
+        load_pooled_scorer,  # deferred: see load_topic
+    )
 
     scorer = load_pooled_scorer(model_dir)
+    preprocessor = text_preprocessor(TextLmDatasetFormat(), load_tokenizer(scorer.tokenizer_name))
+
+    def encode(texts: list[str]) -> list[list[int]]:
+        return [row["input_ids"] for row in preprocessor([{"text": t} for t in texts])]
+
     with fsspec.open(f"{model_dir.rstrip('/')}/{QUALITY_CALIB_FILE}") as fh:
         calib = json.load(fh)
     logger.info("quality calibration loaded: xk=%s", calib["xk"])
-    return scorer, np.asarray(calib["xk"], dtype=np.float64), np.asarray(calib["yk"], dtype=np.float64)
+    return scorer, encode, np.asarray(calib["xk"], dtype=np.float64), np.asarray(calib["yk"], dtype=np.float64)
 
 
 def score_quality(scorer, texts: list[str]):
@@ -235,11 +294,16 @@ def score_quality(scorer, texts: list[str]):
         ``(scores, buckets)`` — ``scores`` calibrated into [0, 1] via the monotonic
         remap, ``buckets`` its digitization against ``BUCKET_EDGES`` giving 0..4.
     """
-    from experiments.datakit.cluster.quality.fast_transformer.scorer import score_bme
+    from experiments.datakit.cluster.quality.fast_transformer.scorer import (  # noqa: PLC0415  # deferred: see load_topic
+        score_bme,  # deferred: see load_topic
+    )
 
-    model, xk, yk = scorer
+    model, encode, xk, yk = scorer
     raw = np.concatenate(
-        [score_bme(model, texts[start : start + QUALITY_BATCH]) for start in range(0, len(texts), QUALITY_BATCH)]
+        [
+            score_bme(model, [np.asarray(ids, dtype=np.int32) for ids in encode(texts[start : start + QUALITY_BATCH])])
+            for start in range(0, len(texts), QUALITY_BATCH)
+        ]
     )
     calibrated = np.interp(raw, xk, yk)
     return calibrated, np.digitize(calibrated, BUCKET_EDGES).astype(np.int8)
@@ -330,9 +394,19 @@ def run_label(
     quality_model: str | None,
     mesh_scope: str,
     max_shards: int | None = None,
+    input_dataset: str | None = None,
+    order: str = "ascending",
+    topic_prefill: str | None = None,
 ) -> None:
-    """Score this chunk's pending shards for every requested stage."""
-    corpus = resolve(dataset, source)
+    """Score this chunk's pending shards for every requested stage.
+
+    ``input_dataset`` reads the shards from another corpus whose shards share ``dataset``'s file names (e.g. the
+    synthetic shards in the region they were generated in), while outputs and done markers stay ``dataset``'s,
+    so jobs reading either copy share one set of done markers. Each shard's markers are re-checked just before
+    it is scored, so a shard another job finished meanwhile is skipped; ``order="descending"`` works the list
+    from the far end, so two jobs started from different copies rarely score the same shard at once.
+    """
+    corpus = resolve(input_dataset or dataset, source)
     logger.info(
         "%s (%s, %s, post_decon=%s): stages=%s",
         dataset,
@@ -345,6 +419,8 @@ def run_label(
     all_shards = assign_shards(list_shards(corpus), num_chunks, chunk_idx)
     todo = {stage: set(pending_shards(dataset, stage, all_shards)) for stage in stages}
     shards = process_partition([s for s in all_shards if any(s in todo[stage] for stage in stages)], mesh_scope)
+    if order == "descending":
+        shards = shards[::-1]
     if max_shards is not None:
         shards = shards[:max_shards]
         logger.warning("SMOKE RUN: capped at %d shards — this output is partial, do not merge it", len(shards))
@@ -369,6 +445,12 @@ def run_label(
     started = time.monotonic()
     n_docs = 0
     for done, shard in enumerate(shards, start=1):
+        for stage in stages:
+            if shard in todo[stage] and fsspec_exists(done_marker(dataset, stage, shard)):
+                todo[stage].discard(shard)
+        if not any(shard in todo[stage] for stage in stages):
+            logger.info("shard finished by another job meanwhile, skipping: %s", shard)
+            continue
         docs = read_shard(shard, corpus, LABEL_TEXT_CHARS)
 
         if not len(docs):
@@ -391,7 +473,10 @@ def run_label(
             continue
 
         if Stage.TOPIC in stages and shard in todo[Stage.TOPIC]:
-            topics, probs, lengths = score_topic(docs, params, tokenizer, max_length, mesh)
+            if topic_prefill:
+                topics, probs, lengths = prefilled_topic(topic_prefill, shard, docs, params, tokenizer, max_length, mesh)
+            else:
+                topics, probs, lengths = score_topic(docs, params, tokenizer, max_length, mesh)
             write_topic_shard(dataset, shard, docs, topics, probs, lengths, label_names)
             write_done(dataset, Stage.TOPIC, shard, len(docs))
 
@@ -585,6 +670,18 @@ def main() -> None:
         help="Comma-separated: topic, quality, or both. Each is independently resumable.",
     )
     parser.add_argument("--source", choices=["native", "mirror"], default="mirror")
+    parser.add_argument(
+        "--input-dataset",
+        choices=list(GRID_CORPORA),
+        default=None,
+        help="Read shards from this corpus instead (same shard file names); outputs stay --dataset's.",
+    )
+    parser.add_argument("--order", choices=["ascending", "descending"], default="ascending")
+    parser.add_argument(
+        "--topic-prefill",
+        default=None,
+        help="Prefill tree from grid_topic_reuse build: reuse its topic labels, score only the misses.",
+    )
     parser.add_argument("--num-chunks", type=int, default=1)
     parser.add_argument("--chunk-idx", type=int, default=0)
     parser.add_argument("--max-length", type=int, default=DEFAULT_MAX_LENGTH)
@@ -627,6 +724,9 @@ def main() -> None:
         args.quality_model,
         args.mesh,
         args.max_shards,
+        args.input_dataset,
+        args.order,
+        args.topic_prefill,
     )
 
 

@@ -1,0 +1,2 @@
+run_name,region,output_path
+olmix-gc_llm_c075_10k-s42-K363-i0188-w31d47e29,us-central2,gs://marin-us-central2/checkpoints/olmix-swarm/olmix-gc_llm_c075_10k-s42-K363-i0188-w31d47e29

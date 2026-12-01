@@ -1,0 +1,4 @@
+run_name,region,output_path
+olmix-fineweb_repro_10k-s42-K363-i0105-w66f34070,us-central2,gs://marin-us-central2/checkpoints/olmix-swarm/olmix-fineweb_repro_10k-s42-K363-i0105-w66f34070
+olmix-fineweb_repro_10k-s42-K363-i0107-w7ad60362,us-central2,gs://marin-us-central2/checkpoints/olmix-swarm/olmix-fineweb_repro_10k-s42-K363-i0107-w7ad60362
+olmix-fineweb_repro_10k-s42-K363-i0108-wc2d46fd0,us-central2,gs://marin-us-central2/checkpoints/olmix-swarm/olmix-fineweb_repro_10k-s42-K363-i0108-wc2d46fd0

@@ -10,6 +10,8 @@ One scale tag -> one cache per arm, from the shards written by
     C  doc-matched    ab-*.jsonl.gz   text_key=text
     B  token-matched  *.jsonl.gz      text_key=text   (ab-* plus extra-*)
     D  mix50          ab-*.jsonl.gz   text_key=mixed_text  ([S] on a doc_id-keyed half)
+    P, U1, U2         schedule/{P,U1,U2}-*.jsonl.gz  text_key=text  (D's prompted half and
+                      the two halves of its bare half, from ``schedule-split``)
 
 A, C and D read the SAME shards and differ only in which field is tokenized,
 which is what makes "same documents" true by construction rather than by a
@@ -55,7 +57,7 @@ logger = logging.getLogger(__name__)
 BUILD = "gs://marin-us-central1/sysprompt_pretrain/dclm30b/build"
 TOKENIZED = "gs://marin-us-central1/tokenized"
 LLAMA3_TOKENIZER = "meta-llama/Meta-Llama-3.1-8B"  # matches every curation baseline
-ARMS = ("A", "B", "C", "D", "AH", "CT", "AM")
+ARMS = ("A", "B", "C", "D", "AH", "CT", "AM", "P", "U1", "U2")
 # Cooldown split: the first HEAD_FRACTION of the ab shards (block order) are the
 # conditioned head, the rest the bare tail. Shards are 2000-doc blocks, so this
 # is a doc split to within one block.
@@ -86,6 +88,8 @@ def arm_specs(tag: str) -> dict[str, tuple[list[str], LmDatasetFormatBase]]:
             PrebuiltLmDatasetFormat(input_ids_key="input_ids", loss_weights_key="loss_weights"),
         ),
     }
+    for split in ("P", "U1", "U2"):
+        specs[split] = ([f"{BUILD}/{tag}/schedule/{split}-*.jsonl.gz"], TextLmDatasetFormat(text_key="text"))
     return specs
 
 
@@ -113,6 +117,12 @@ def main() -> None:
         default="mix50v1",
         help="Suffix of the cache dir name; bump it whenever the emitted shards change meaning.",
     )
+    ap.add_argument(
+        "--max-workers",
+        type=int,
+        default=64,
+        help="Zephyr tokenize workers. Kept small: workers that spill onto TPU hosts compete with training jobs.",
+    )
     a = ap.parse_args()
 
     arms = tuple(x.strip().upper() for x in a.arms.split(",") if x.strip())
@@ -134,6 +144,7 @@ def main() -> None:
                 cache_path=path,
                 tokenizer=LLAMA3_TOKENIZER,
                 format=fmt,
+                max_workers=a.max_workers,
             )
         )
         with fsspec.open(f"{path}/train/.stats.json", "r") as f:  # dot-prefixed by write_stats_json

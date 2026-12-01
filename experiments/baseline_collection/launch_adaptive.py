@@ -209,21 +209,24 @@ def _count_child_states(client: IrisClient, submitted_job_ids: list[str]) -> tup
     failed = 0
     for job_id_str in submitted_job_ids:
         try:
-            from iris.cluster.types import JobName
-            from iris.rpc import job_pb2
+            from iris.cluster.types import JobName  # noqa: PLC0415  # deferred import (pre-existing)
+            from iris.resources.state import JobState  # noqa: PLC0415  # deferred import (pre-existing)
 
             job_id = JobName.from_wire(job_id_str)
-            status = client.status(job_id)
-            if status.state == job_pb2.JOB_STATE_RUNNING:
+            # Post-merge IrisClient has no ``status(job_id)``; ``job_state`` is the lightweight
+            # state-only RPC meant for polling loops and returns the ``iris.resources.state.JobState``
+            # StrEnum, NOT the proto int. (With the old call every child raised and was counted as
+            # pending, so a coordinator never dispatched past its first batch; comparing the StrEnum
+            # against ``job_pb2.JOB_STATE_*`` ints silently did the same.)
+            state = client.job_state(job_id)
+            if state == JobState.RUNNING:
                 running += 1
-            elif status.state == job_pb2.JOB_STATE_SUCCEEDED:
+            elif state == JobState.SUCCEEDED:
                 continue
-            elif status.state == job_pb2.JOB_STATE_PENDING:
-                pending += 1
-            elif status.state in (job_pb2.JOB_STATE_FAILED, job_pb2.JOB_STATE_KILLED):
+            elif state in (JobState.FAILED, JobState.KILLED, JobState.UNSCHEDULABLE):
                 failed += 1
             else:
-                pending += 1  # building, etc. count as pending
+                pending += 1  # pending, building, worker_failed (retrying), unspecified
         except Exception:
             pending += 1  # if we can't query, assume pending
     return running, pending, failed
@@ -503,12 +506,16 @@ def main():
     # Validate spec/pipeline at parent startup so a typo fails before any children
     # are submitted (would otherwise surface only in child stderr).
     if args.pipeline is not None:
-        from experiments.baseline_collection.pipelines.pipeline_specs import get_pipeline
+        from experiments.baseline_collection.pipelines.pipeline_specs import (  # noqa: PLC0415
+            get_pipeline,  # deferred import (pre-existing)
+        )
 
         pipe_obj = get_pipeline(args.pipeline)  # raises ValueError on miss
         logger.info("Using pipeline=%s (frozen cert %s)", args.pipeline, pipe_obj.source_cert)
     elif args.spec is not None:
-        from experiments.baseline_collection.extraction_specs import get_spec
+        from experiments.baseline_collection.extraction_specs import (  # noqa: PLC0415
+            get_spec,  # deferred import (pre-existing)
+        )
 
         spec_obj = get_spec(args.spec)  # raises ValueError on miss
         logger.info("Using spec=%s — %s", args.spec, spec_obj.description or "(no description)")

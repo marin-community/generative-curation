@@ -1,0 +1,8 @@
+run_name,region,output_path
+curation-nemotron_repro_org_10k-expFM_natural-2e+19-d1536-L16-B16,us-central2,gs://marin-us-central2/checkpoints/isoflop-curation/curation-nemotron_repro_org_10k-expFM_natural-2e+19-d1536-L16-B16
+curation-nemotron_repro_org_10k-expFM_natural-2e+19-d2432-L24-B8,us-central2,gs://marin-us-central2/checkpoints/isoflop-curation/curation-nemotron_repro_org_10k-expFM_natural-2e+19-d2432-L24-B8
+curation-nemotron_repro_org_10k-expFM_natural-2e+19-d512-L6-B128,us-central2,gs://marin-us-central2/checkpoints/isoflop-curation/curation-nemotron_repro_org_10k-expFM_natural-2e+19-d512-L6-B128
+curation-nemotron_repro_org_10k-expFM_natural-3e+19-d1536-L16-B32,us-central2,gs://marin-us-central2/checkpoints/isoflop-curation/curation-nemotron_repro_org_10k-expFM_natural-3e+19-d1536-L16-B32
+curation-nemotron_repro_org_10k-expFM_natural-3e+19-d2432-L24-B8,us-central2,gs://marin-us-central2/checkpoints/isoflop-curation/curation-nemotron_repro_org_10k-expFM_natural-3e+19-d2432-L24-B8
+curation-nemotron_repro_org_10k-expFM_natural-9e+19-d2432-L24-B32,us-central2,gs://marin-us-central2/checkpoints/isoflop-curation/curation-nemotron_repro_org_10k-expFM_natural-9e+19-d2432-L24-B32
+curation-nemotron_repro_org_10k-expFM_natural-9e+20-d1536-L16-B1024,us-central2,gs://marin-us-central2/checkpoints/isoflop-curation/curation-nemotron_repro_org_10k-expFM_natural-9e+20-d1536-L16-B1024

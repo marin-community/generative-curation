@@ -1,20 +1,25 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Regroup the deduplicated pool into the release layout: one prefix per crawl, versioned.
+"""Regroup a deduplicated pool into the release layout: one prefix per crawl, versioned.
 
 Working shards mix about eight crawls each. The release keeps every deduplicated document, including
 the ones decontamination removes, and marks those in ``decon_matches`` (the evals they matched; empty
 for clean documents). Each crawl's clean and contaminated documents go to separate files, so a reader
 can skip contaminated files whole::
 
-    {out}/{version}/crawl=<crawl>/part-NNNNN-of-MMMMM.parquet          decon_matches == []
-    {out}/{version}/crawl=<crawl>/contaminated-NNNNN-of-MMMMM.parquet  decon_matches != []
-    {out}/{version}.manifest.json                 per-crawl counts (outside the hive prefix)
-    {out}/{version}.parquet.paths.gz              every file, as keys under PUBLISHED_PREFIX
-    {out}/{version}.clean.parquet.paths.gz        clean (part-*) files only
+    {out}/{data_dir}/crawl=<crawl>/part-NNNNN-of-MMMMM.parquet          decon_matches == []
+    {out}/{data_dir}/crawl=<crawl>/contaminated-NNNNN-of-MMMMM.parquet  decon_matches != []
+    {out}/manifest.json                 per-crawl counts (outside the hive prefix)
+    {out}/parquet.paths.gz              every file, as keys under the published prefix
+    {out}/clean.parquet.paths.gz        clean (part-*) files only
 
-Three resumable steps, each an in-region Iris job:
+``--release`` names what to package: ``v1.0`` (the full 8M pool, published under
+``projects/atlantic-cc/v1.0/``) or one of the DCLM competition pools from ``dclm_pools.py``, each
+published as ``projects/marin/atlantic-cc-<scale>-v1.0/data-parquet/`` in Common Crawl's layout.
+``{out}`` mirrors the published prefix: the GCS copy of key ``{prefix}/x`` is ``{out}/x``.
+
+Three resumable steps, each an in-region Iris job (``all`` runs them in order):
 
 1. ``pieces``: each task reads ``FILES_PER_TASK`` working shards, tags each record with its source
    WARC path (from the extraction worklist, via ``warc-paths``, which ``pieces`` runs first if needed)
@@ -34,6 +39,7 @@ import logging
 import os
 from collections import defaultdict
 from collections.abc import Iterator
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 import fsspec
@@ -41,8 +47,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from fray.types import ResourceConfig
 from rigging.filesystem.storage_path import StoragePath
-from zephyr.dataset import Dataset, ShardInfo
 from zephyr.context import ZephyrContext
+from zephyr.dataset import Dataset, ShardInfo
 
 from experiments.baseline_collection.decode_warcs_clean import _snapshot_of, _warc_path_hash
 from experiments.fast_curation import shard_worklist
@@ -56,8 +62,21 @@ DECON_RUN = f"{POOL}/decon_v4/filter-full-val-pooldf1000-codedf100"
 OUT = f"{POOL}/release_1gb"
 # Where the release lives in the Common Crawl bucket; the paths files list keys under it.
 PUBLISHED_PREFIX = "projects/atlantic-cc"
-STAGE = "gs://marin-us-central2/tmp/ttl=14d/release_regroup"
+TMP = "gs://marin-us-central2/tmp/ttl=14d"
+STAGE = f"{TMP}/release_regroup"
 VERSION = "v1.0"
+# The DCLM competition pools rebuilt from the 8M pool by dclm_pools.py, each deduplicated and
+# decontaminated on its own.
+DCLM_POOLS = "gs://marin-us-central2/documents/atlantic_cc_dclm_pools"
+DCLM_POOL_SCALES = ("400m-1x", "1b-1x", "3b-1x", "7b-1x", "7b-2x")
+DCLM_POOL_DECON = "decon_v4/filter-full-val-pooldf1000-codedf100"
+# Common Crawl's layout under projects/marin/: <release>/data-parquet/crawl=<crawl>/..., with the paths
+# files and manifest in <release>/.
+CC_DATA_DIR = "data-parquet"
+# Index files beside the data prefix. The release prefix carries the version, so their names do not.
+PATHS_FILE = "parquet.paths.gz"
+CLEAN_PATHS_FILE = "clean.parquet.paths.gz"
+MANIFEST_FILE = "manifest.json"
 FILES_PER_TASK = 50
 PART_MB = 1000  # Common Crawl asked for ~1 GB files
 ZSTD_LEVEL = 9
@@ -101,6 +120,38 @@ class Kind(StrEnum):
 
     CLEAN = "part"
     CONTAMINATED = "contaminated"
+
+
+@dataclass(frozen=True)
+class ReleasePaths:
+    """One release's inputs, its GCS mirror, and its key prefix in the Common Crawl bucket."""
+
+    source: str
+    decon_run: str
+    out: str
+    stage: str
+    published_prefix: str
+    data_dir: str
+
+
+V1_0 = ReleasePaths(SOURCE, DECON_RUN, OUT, STAGE, PUBLISHED_PREFIX, VERSION)
+RELEASE_NAMES = (VERSION, *DCLM_POOL_SCALES)
+
+
+def release_paths(name: str) -> ReleasePaths:
+    if name == VERSION:
+        return V1_0
+    if name not in DCLM_POOL_SCALES:
+        raise ValueError(f"unknown release {name!r}; expected one of {RELEASE_NAMES}")
+    root = f"{DCLM_POOLS}/{name}"
+    return ReleasePaths(
+        source=f"{root}/deduped_c075",
+        decon_run=f"{root}/{DCLM_POOL_DECON}",
+        out=f"{root}/release",
+        stage=f"{TMP}/release_regroup_{name}",
+        published_prefix=f"projects/marin/atlantic-cc-{name}-{VERSION}",
+        data_dir=CC_DATA_DIR,
+    )
 
 
 def _schema(drop: list[str]) -> pa.Schema:
@@ -263,9 +314,17 @@ def _pieces_task(stage: str, drop: list[str]):
     return run
 
 
-def pieces(source: str, decon_run: str, stage: str, drop: list[str], limit_files: int | None, max_workers: int) -> None:
+def pieces(
+    source: str,
+    decon_run: str,
+    stage: str,
+    drop: list[str],
+    limit_files: int | None,
+    max_workers: int,
+    files_per_task: int,
+) -> None:
     files = sorted(str(m) for m in StoragePath(f"{source}/*.jsonl.gz").glob())[:limit_files]
-    batches = [(i // FILES_PER_TASK, files[i : i + FILES_PER_TASK]) for i in range(0, len(files), FILES_PER_TASK)]
+    batches = [(i // files_per_task, files[i : i + files_per_task]) for i in range(0, len(files), files_per_task)]
     done = {os.path.basename(str(m)) for m in StoragePath(f"{stage}/pieces/_done/*.json").glob()}
     todo = [b for b in batches if f"batch-{b[0]:06d}.json" not in done]
     logger.info("pieces: %d of %d batches left (%d source files)", len(todo), len(batches), len(files))
@@ -311,15 +370,15 @@ def _plan_parts(stage: str, part_bytes: int) -> list[dict]:
     return plan
 
 
-def _part_key(out: str, version: str, part: dict) -> str:
-    return f"{out}/{version}/crawl={part['crawl']}/{part['kind']}-{part['part']:05d}-of-{part['of']:05d}.parquet"
+def _part_key(out: str, data_dir: str, part: dict) -> str:
+    return f"{out}/{data_dir}/crawl={part['crawl']}/{part['kind']}-{part['part']:05d}-of-{part['of']:05d}.parquet"
 
 
-def _parts_task(out: str, version: str, zstd_level: int):
+def _parts_task(out: str, data_dir: str, zstd_level: int):
     def run(parts: Iterator[dict], shard: ShardInfo) -> Iterator[dict]:
         for part in parts:
             table = pa.concat_tables([_read_parquet(p) for p in part["pieces"]])
-            with StoragePath(_part_key(out, version, part)).open("wb") as fh:
+            with StoragePath(_part_key(out, data_dir, part)).open("wb") as fh:
                 pq.write_table(
                     table, fh, compression="zstd", compression_level=zstd_level, row_group_size=WRITE_BATCH_ROWS
                 )
@@ -328,19 +387,19 @@ def _parts_task(out: str, version: str, zstd_level: int):
     return run
 
 
-def parts(out: str, version: str, stage: str, part_mb: int, zstd_level: int, max_workers: int) -> None:
+def parts(out: str, data_dir: str, stage: str, part_mb: int, zstd_level: int, max_workers: int) -> None:
     plan = _plan_parts(stage, part_mb * 1_000_000)
     with StoragePath(f"{stage}/parts_plan.json").open("w") as fh:
         json.dump(plan, fh)
     # A part is written whole, then closed, so an existing file is a finished part.
-    existing = {str(m) for m in StoragePath(f"{out}/{version}/crawl=*/*.parquet").glob()}
-    todo = [p for p in plan if _part_key(out, version, p) not in existing]
+    existing = {str(m) for m in StoragePath(f"{out}/{data_dir}/crawl=*/*.parquet").glob()}
+    todo = [p for p in plan if _part_key(out, data_dir, p) not in existing]
     logger.info("parts: %d of %d parts left over %d crawls", len(todo), len(plan), len({p["crawl"] for p in plan}))
     if not todo:
         return
     resources = ResourceConfig(cpu=2, ram="16g")
     ctx = ZephyrContext(name="release-regroup-parts", resources=resources, max_workers=max_workers)
-    ctx.execute(Dataset.from_list(todo).map_shard(_parts_task(out, version, zstd_level)), map_task_resources=resources)
+    ctx.execute(Dataset.from_list(todo).map_shard(_parts_task(out, data_dir, zstd_level)), map_task_resources=resources)
 
 
 # ---- manifest -------------------------------------------------------------------------------------
@@ -351,18 +410,26 @@ def _parquet_rows(path: str) -> int:
         return pq.ParquetFile(fh).metadata.num_rows
 
 
-def manifest(out: str, version: str, stage: str, decon_run: str | None) -> None:
-    with StoragePath(f"{stage}/parts_plan.json").open("r") as fh:
+def manifest(release: ReleasePaths, version: str, check_totals: bool) -> None:
+    out = release.out
+    with StoragePath(f"{release.stage}/parts_plan.json").open("r") as fh:
         plan = json.load(fh)
     with concurrent.futures.ThreadPoolExecutor(READ_THREADS) as ex:
-        rows = list(ex.map(_parquet_rows, [_part_key(out, version, p) for p in plan]))
+        rows = list(ex.map(_parquet_rows, [_part_key(out, release.data_dir, p) for p in plan]))
     crawls: dict[str, dict] = defaultdict(lambda: {str(k): {"records": 0, "files": 0} for k in Kind})
     for part, n in zip(plan, rows, strict=True):
         crawls[part["crawl"]][part["kind"]]["records"] += n
         crawls[part["crawl"]][part["kind"]]["files"] += 1
     totals = {str(k): sum(c[k]["records"] for c in crawls.values()) for k in Kind}
-    result = {"version": version, "records": sum(rows), "by_kind": totals, "crawls": dict(sorted(crawls.items()))}
-    if decon_run:
+    result = {
+        "version": version,
+        "data": f"{CC_BUCKET_PREFIX}{release.published_prefix}/{release.data_dir}/",
+        "records": sum(rows),
+        "by_kind": totals,
+        "crawls": dict(sorted(crawls.items())),
+    }
+    if check_totals:
+        decon_run = release.decon_run
         with StoragePath(f"{decon_run}/export.json").open("r") as fh:
             export = json.load(fh)
         summary = export["summary"]
@@ -371,12 +438,12 @@ def manifest(out: str, version: str, stage: str, decon_run: str | None) -> None:
             if totals[kind] != n:
                 raise RuntimeError(f"release has {totals[kind]} {kind} records but the decon run has {n}")
         result["decontamination"] = {"method": export["method"], "run": decon_run}
-    # Hive readers need {version}/ to hold only crawl= partitions, so these sit one level above it.
-    with StoragePath(f"{out}/{version}.manifest.json").open("w") as fh:
+    # Hive readers need {data_dir}/ to hold only crawl= partitions, so these sit one level above it.
+    with StoragePath(f"{out}/{MANIFEST_FILE}").open("w") as fh:
         json.dump(result, fh, indent=1)
-    published = [_part_key(PUBLISHED_PREFIX, version, p) for p in plan]
+    published = [_part_key(release.published_prefix, release.data_dir, p) for p in plan]
     clean = [key for key, p in zip(published, plan, strict=True) if p["kind"] == Kind.CLEAN]
-    for name, keys in ((f"{version}.parquet.paths.gz", published), (f"{version}.clean.parquet.paths.gz", clean)):
+    for name, keys in ((PATHS_FILE, published), (CLEAN_PATHS_FILE, clean)):
         StoragePath(f"{out}/{name}").write_bytes(gzip.compress("".join(f"{k}\n" for k in keys).encode()))
     logger.info("manifest: %d records (%s) over %d crawls, %d files", sum(rows), totals, len(crawls), len(plan))
 
@@ -384,11 +451,13 @@ def manifest(out: str, version: str, stage: str, decon_run: str | None) -> None:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step", choices=["warc-paths", "pieces", "parts", "manifest"])
-    ap.add_argument("--source", default=SOURCE)
-    ap.add_argument("--decon-run", default=DECON_RUN, help="'' skips the total check in manifest (test runs).")
-    ap.add_argument("--out", default=OUT)
-    ap.add_argument("--stage", default=STAGE)
+    ap.add_argument(
+        "step", choices=["warc-paths", "pieces", "parts", "manifest", "all"], help="all = pieces, parts, manifest."
+    )
+    ap.add_argument("--release", required=True, choices=RELEASE_NAMES)
+    ap.add_argument("--out", help="Override the release's GCS mirror (test runs).")
+    ap.add_argument("--stage", help="Override the release's staging prefix (test runs).")
+    ap.add_argument("--skip-total-check", action="store_true", help="Skip manifest's decon total check (test runs).")
     ap.add_argument("--version", default=VERSION)
     ap.add_argument(
         "--drop", nargs="*", default=[], choices=[f.name for f in RELEASE_SCHEMA], help="Fields to leave out."
@@ -397,15 +466,23 @@ def main() -> None:
     ap.add_argument("--zstd-level", type=int, default=ZSTD_LEVEL, help="Parquet zstd level (1-22).")
     ap.add_argument("--limit-files", type=int, help="Use only the first N source shards (test runs).")
     ap.add_argument("--max-workers", type=int, default=1000)
+    ap.add_argument(
+        "--files-per-task",
+        type=int,
+        default=FILES_PER_TASK,
+        help="Source shards per pieces task. Batch ids depend on it, so keep it fixed across resumes of one stage.",
+    )
     a = ap.parse_args()
+    release = release_paths(a.release)
+    release = replace(release, out=a.out or release.out, stage=a.stage or release.stage)
     if a.step == "warc-paths":
-        warc_paths(a.stage)
-    elif a.step == "pieces":
-        pieces(a.source, a.decon_run, a.stage, a.drop, a.limit_files, a.max_workers)
-    elif a.step == "parts":
-        parts(a.out, a.version, a.stage, a.part_mb, a.zstd_level, a.max_workers)
-    else:
-        manifest(a.out, a.version, a.stage, a.decon_run or None)
+        warc_paths(release.stage)
+    if a.step in ("pieces", "all"):
+        pieces(release.source, release.decon_run, release.stage, a.drop, a.limit_files, a.max_workers, a.files_per_task)
+    if a.step in ("parts", "all"):
+        parts(release.out, release.data_dir, release.stage, a.part_mb, a.zstd_level, a.max_workers)
+    if a.step in ("manifest", "all"):
+        manifest(release, a.version, check_totals=not a.skip_total_check)
 
 
 if __name__ == "__main__":

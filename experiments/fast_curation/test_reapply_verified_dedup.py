@@ -18,7 +18,7 @@ from marin.processing.classification.deduplication.fuzzy_dups import FuzzyDupsAt
 from marin.processing.classification.deduplication.fuzzy_minhash import MinHashParams
 
 from experiments.baseline_collection.verified_dedup import ClusterStageResources
-from experiments.fast_curation.reapply_verified_dedup import ReapplyOutput, build_steps
+from experiments.fast_curation.reapply_verified_dedup import Provenance, ReapplyOutput, build_steps
 
 RESOURCES = ClusterStageResources(
     max_workers=2,
@@ -45,11 +45,15 @@ def local_client():
         client.shutdown()
 
 
-def _built_tree(root: Path) -> Path:
+CASCADE_COLUMNS = {"modernbert_prob": 0.5}
+
+
+def _built_tree(root: Path, provenance_columns: dict[str, object] = CASCADE_COLUMNS) -> Path:
     """A dedup tree with finished normalize/ and fuzzy/ steps and nothing upstream of them.
 
     Component ``c1`` chains two unrelated families, each a document plus a shorter copy of it.
-    Component ``c2`` is pure chaining: two documents that share nothing.
+    Component ``c2`` is pure chaining: two documents that share nothing. Every normalized row also
+    holds ``provenance_columns``, one constant value per column.
     """
     rng = random.Random(0)
     vocabulary = [f"w{i}" for i in range(5000)]
@@ -78,7 +82,14 @@ def _built_tree(root: Path) -> Path:
     attrs.mkdir(parents=True)
     for name, ids in shards.items():
         pq.write_table(
-            pa.table({"id": ids, "text": [text[i] for i in ids], "url": ids, "modernbert_prob": [0.5] * len(ids)}),
+            pa.table(
+                {
+                    "id": ids,
+                    "text": [text[i] for i in ids],
+                    "url": ids,
+                    **{column: [value] * len(ids) for column, value in provenance_columns.items()},
+                }
+            ),
             main / name,
         )
         members = [i for i in ids if i in component]
@@ -115,22 +126,38 @@ def _built_tree(root: Path) -> Path:
     return tree
 
 
-def _urls(directory: Path) -> list[str]:
-    urls = []
+def _records(directory: Path) -> list[dict]:
+    records = []
     for path in sorted(directory.glob("data-*.jsonl.gz")):
         with gzip.open(path, "rt") as handle:
-            urls.extend(json.loads(line)["url"] for line in handle)
-    return sorted(urls)
+            records.extend(json.loads(line) for line in handle)
+    return records
+
+
+def _urls(directory: Path) -> list[str]:
+    return sorted(record["url"] for record in _records(directory))
 
 
 def test_a_chained_component_loses_only_the_documents_a_longer_one_contains(tmp_path, monkeypatch, local_client):
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
     tree = _built_tree(tmp_path)
 
-    StepRunner().run(build_steps(str(tree), ReapplyOutput.TREE, RESOURCES))
+    StepRunner().run(build_steps(str(tree), ReapplyOutput.TREE, RESOURCES, Provenance.FAST_CURATION))
 
     # cc_canonical would keep a_full, x and solo: one survivor per component plus the singleton.
     assert _urls(tree / "deduped_c075") == ["a_full", "b_full", "solo", "x", "y"]
+
+
+def test_an_extracted_tree_keeps_its_own_columns_without_cascade_fields(tmp_path, monkeypatch, local_client):
+    # LLM-pipeline trees have no modernbert_prob; the cascade carry raised KeyError on every row.
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
+    tree = _built_tree(tmp_path, {"warc_record_id": "rec", "pipeline_id": "llm"})
+
+    StepRunner().run(build_steps(str(tree), ReapplyOutput.TREE, RESOURCES, Provenance.EXTRACTED))
+
+    records = _records(tree / "deduped_c075")
+    assert sorted(record["url"] for record in records) == ["a_full", "b_full", "solo", "x", "y"]
+    assert {frozenset(record) for record in records} == {frozenset({"text", "url", "warc_record_id", "pipeline_id"})}
 
 
 def test_counts_output_measures_both_rules_without_writing_a_corpus(tmp_path, monkeypatch, local_client):

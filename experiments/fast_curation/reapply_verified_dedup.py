@@ -25,7 +25,11 @@ one cluster-text partition near 1 GB instead of raising reduce RAM::
         --job-name reapply-c075-v2-10k -e WANDB_API_KEY "$WANDB_API_KEY" -e HF_TOKEN "$HF_TOKEN" \\
         -- python -m experiments.fast_curation.reapply_verified_dedup \\
             --tree gs://marin-us-east5/documents/baseline_lpv11_fastpipe_v2_deduped/10364warcs \\
-            --output tree --cluster-output-shards 512 ...
+            --output tree --provenance fast_curation --cluster-output-shards 512 ...
+
+``--provenance`` names the driver that built the tree, so ``deduped_c075/`` carries the same columns
+as its ``deduped/``: ``fast_curation`` for ``dedup.py`` cascade trees, ``extracted`` for
+``dedup_extracted.py`` trees such as the LLM pipeline's.
 
 ``survival.json`` counts documents and characters removed under ``cc_canonical`` and under ``c075``
 from one pass over the normalized shards. A scaling curve needs only that, so ``--output counts``
@@ -36,6 +40,7 @@ import argparse
 import json
 import logging
 import sys
+from collections.abc import Callable
 from enum import StrEnum
 
 import fsspec
@@ -45,6 +50,7 @@ from marin.execution.step_spec import StepSpec
 from marin.processing.classification.deduplication.verify_fuzzy_dups import VerifiedFuzzyDupsAttrData
 from rigging.log_setup import configure_logging
 
+from experiments.baseline_collection import dedup_extracted
 from experiments.baseline_collection.verified_dedup import (
     C075_PARAMS,
     MAX_CLUSTER_SIZE,
@@ -56,7 +62,7 @@ from experiments.baseline_collection.verified_dedup import (
     measure_survival,
     verified_dups_steps,
 )
-from experiments.fast_curation.dedup import _carry_provenance
+from experiments.fast_curation import dedup as fast_curation_dedup
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +74,24 @@ class ReapplyOutput(StrEnum):
 
     COUNTS = "counts"
     TREE = "tree"
+
+
+class Provenance(StrEnum):
+    """The driver that built the tree, which fixes the columns its deduped output carries."""
+
+    FAST_CURATION = "fast_curation"
+    EXTRACTED = "extracted"
+
+
+def _carry_extracted(record: dict) -> dict:
+    return dedup_extracted._carry_provenance(record, record["text"])
+
+
+CARRY_PROVENANCE: dict[Provenance, Callable[[dict], dict]] = {
+    # Cascade records always hold modernbert_prob, which the cascade carry normalizes.
+    Provenance.FAST_CURATION: fast_curation_dedup._carry_provenance,
+    Provenance.EXTRACTED: _carry_extracted,
+}
 
 
 def _pinned_step(name: str, output_path: str) -> StepSpec:
@@ -108,7 +132,12 @@ def _write_survival(tree: str, normalize: StepSpec, fuzzy: StepSpec, verified: S
     return {"success": True, "path": survival_path}
 
 
-def build_steps(tree: str, output: ReapplyOutput, resources: ClusterStageResources) -> list[StepSpec]:
+def build_steps(
+    tree: str, output: ReapplyOutput, resources: ClusterStageResources, provenance: Provenance | None = None
+) -> list[StepSpec]:
+    """Steps for one re-apply. ``provenance`` is required for ``ReapplyOutput.TREE`` and unused otherwise."""
+    if output == ReapplyOutput.TREE and provenance is None:
+        raise ValueError("--output tree needs --provenance: the deduped/ schema depends on the tree's driver")
     tree = tree.rstrip("/")
     normalize = _pinned_step("normalize", f"{tree}/normalize")
     fuzzy = _pinned_step("fuzzy", f"{tree}/fuzzy")
@@ -128,7 +157,7 @@ def build_steps(tree: str, output: ReapplyOutput, resources: ClusterStageResourc
         name="deduped",
         override_output_path=f"{tree}/deduped_{DedupRule.C075}",
         deps=[normalize, verified],
-        fn=lambda op: apply_verified_dups(normalize, verified, op, _carry_provenance),
+        fn=lambda op: apply_verified_dups(normalize, verified, op, CARRY_PROVENANCE[provenance]),
     )
     return [*verification, survival, deduped]
 
@@ -145,9 +174,16 @@ def main() -> int:
         help="counts: verified markers plus survival_c075/survival.json, which holds documents and characters "
         "removed under both rules. tree: also write deduped_c075/, a second full copy of the survivors.",
     )
+    parser.add_argument(
+        "--provenance",
+        type=Provenance,
+        choices=list(Provenance),
+        help="Driver that built the tree (required with --output tree): fast_curation for dedup.py cascade "
+        "trees, extracted for dedup_extracted.py trees such as the LLM pipeline's.",
+    )
     add_cluster_stage_arguments(parser)
     args = parser.parse_args()
-    StepRunner().run(build_steps(args.tree, args.output, cluster_stage_resources(args)))
+    StepRunner().run(build_steps(args.tree, args.output, cluster_stage_resources(args), args.provenance))
     return 0
 
 

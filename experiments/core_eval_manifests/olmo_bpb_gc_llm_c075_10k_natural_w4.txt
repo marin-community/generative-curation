@@ -1,0 +1,13 @@
+run_name,region,output_path
+curation-gc_llm_c075_10k_natural-expFM_natural-2e+19-d512-L6-B128,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_llm_c075_10k_natural-expFM_natural-2e+19-d512-L6-B128
+curation-gc_llm_c075_10k_natural-expFM_natural-2e+20-d1536-L16-B128,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_llm_c075_10k_natural-expFM_natural-2e+20-d1536-L16-B128
+curation-gc_llm_c075_10k_natural-expFM_natural-2e+20-d2432-L24-B64,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_llm_c075_10k_natural-expFM_natural-2e+20-d2432-L24-B64
+curation-gc_llm_c075_10k_natural-expFM_natural-2e+20-d512-L6-B1024,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_llm_c075_10k_natural-expFM_natural-2e+20-d512-L6-B1024
+curation-gc_llm_c075_10k_natural-expFM_natural-3e+19-d2432-L24-B8,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_llm_c075_10k_natural-expFM_natural-3e+19-d2432-L24-B8
+curation-gc_llm_c075_10k_natural-expFM_natural-3e+19-d512-L6-B256,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_llm_c075_10k_natural-expFM_natural-3e+19-d512-L6-B256
+curation-gc_llm_c075_10k_natural-expFM_natural-3e+20-d1536-L16-B256,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_llm_c075_10k_natural-expFM_natural-3e+20-d1536-L16-B256
+curation-gc_llm_c075_10k_natural-expFM_natural-3e+20-d2432-L24-B64,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_llm_c075_10k_natural-expFM_natural-3e+20-d2432-L24-B64
+curation-gc_llm_c075_10k_natural-expFM_natural-3e+20-d512-L6-B2048,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_llm_c075_10k_natural-expFM_natural-3e+20-d512-L6-B2048
+curation-gc_llm_c075_10k_natural-expFM_natural-9e+19-d2432-L24-B32,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_llm_c075_10k_natural-expFM_natural-9e+19-d2432-L24-B32
+curation-gc_llm_c075_10k_natural-expFM_natural-9e+19-d512-L6-B512,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_llm_c075_10k_natural-expFM_natural-9e+19-d512-L6-B512
+curation-gc_llm_c075_10k_natural-expFM_natural-9e+20-d1536-L16-B1024,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_llm_c075_10k_natural-expFM_natural-9e+20-d1536-L16-B1024

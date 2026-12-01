@@ -67,6 +67,11 @@ DEFAULT_TOKENIZER = "marin-community/marin-tokenizer"
 # Docs per BatchTokenizer call. Kept modest because a batch holds full documents,
 # untruncated, and resiliparse-style pages can run to megabytes.
 TOKENIZE_BATCH = 512
+# Cores a worker requests, and the cap on the tokenizer's thread pool. Workers do not fit the 16 GiB CPU VMs,
+# so they land on TPU hosts' spare cores, where the rust tokenizer's rayon pool otherwise sizes itself to every
+# core of the HOST (208 on a v5p VM). On 2026-11-07, 19 workers packed onto one v5p host starved its Iris
+# agent ("worker reconcile failure threshold exceeded") and the host was torn down with every job on it.
+WORKER_CPU = 8
 
 
 # Workers must run where the CORPUS lives, not where COMPUTE_REGION points: this
@@ -74,7 +79,7 @@ TOKENIZE_BATCH = 512
 # drags the whole corpus across regions (422 GiB for resiliparse). Built per-run
 # from --compute-region rather than pinned, since the corpora are not co-located.
 def worker_resources(region: str, ram: str = "16g") -> ResourceConfig:
-    return ResourceConfig(cpu=8, ram=ram, preemptible=True, regions=[region])
+    return ResourceConfig(cpu=WORKER_CPU, ram=ram, preemptible=True, regions=[region])
 
 
 def coordinator_resources(region: str) -> ResourceConfig:
@@ -204,6 +209,10 @@ def _cached_tokenizer(name: str):
         from levanter.data.text._batch_tokenizer import BatchTokenizer
         from levanter.tokenizers import load_tokenizer
 
+        # Bound this worker to the cores it requested, and yield the host to the Iris agent and TPU jobs on it.
+        # rayon reads RAYON_NUM_THREADS when it builds its pool, at the first batch encode.
+        os.environ["RAYON_NUM_THREADS"] = str(WORKER_CPU)
+        os.nice(19)
         local_dir = _local_tokenizer_files(name)
         tokenizer = load_tokenizer(local_dir)
         _TOKENIZER_CACHE[name] = BatchTokenizer(tokenizer, text_field="text", enforce_bos=True, enforce_eos=True)

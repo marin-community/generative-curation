@@ -74,6 +74,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import random
 import sys
 from collections.abc import Iterator
@@ -91,8 +92,8 @@ from marin.processing.classification.deduplication.fuzzy_dups import (
 )
 from marin.processing.classification.deduplication.fuzzy_minhash import compute_minhash_attrs_step
 from rigging.log_setup import configure_logging
-from zephyr.dataset import Dataset
 from zephyr.context import ZephyrContext
+from zephyr.dataset import Dataset
 from zephyr.readers import load_jsonl, load_parquet
 
 from experiments.baseline_collection.verified_dedup import (
@@ -104,6 +105,7 @@ from experiments.baseline_collection.verified_dedup import (
     cluster_stage_resources,
     verified_dups_steps,
 )
+from experiments.fsspec_paths import fsspec_glob
 
 logger = logging.getLogger(__name__)
 
@@ -165,17 +167,31 @@ def _input_shard_paths(
 
 
 # --------------------------------------------------------------------------
-# Reshape step — read raw resiliparse, project to {text}, write 200-shard tree.
+# Reshape step — read raw resiliparse, keep text and its provenance (url), write the reshape tree.
 # --------------------------------------------------------------------------
 
 
+# datakit adds these to the normalized parquet (``id`` = content hash, ``source_id`` = a source ``id``);
+# neither is provenance, so the deduped output drops them.
+_DATAKIT_INTERNAL_FIELDS = ("id", "source_id")
+
+
+def _carry_provenance(record: dict) -> dict:
+    """Project a normalized record to ``{text, <every source column>}``."""
+    return {k: v for k, v in record.items() if k not in _DATAKIT_INTERNAL_FIELDS}
+
+
 def _reshape_records(path: str) -> Iterator[dict]:
-    """Yield ``{text}`` records for one raw resiliparse shard."""
+    """Yield ``{text, <provenance...>}`` records for one raw resiliparse shard.
+
+    Every non-text column (``url`` for resiliparse) is carried through normalize and the c075 apply,
+    so the deduped tree can be labelled by the quality x domain grid, whose topic stage reads the url.
+    """
     for record in load_jsonl(path):
         text = record.get("text")
         if not text:
             continue
-        yield {"text": text}
+        yield {**record, "text": text}
 
 
 def _reshape(
@@ -226,17 +242,13 @@ def _apply_fuzzy_dups(
     attr_dir = next(iter(fuzzy.sources.values())).attr_dir
     main_dir = norm.main_output_dir
 
-    from experiments.fsspec_paths import fsspec_glob
-
     src_shards = sorted(fsspec_glob(f"{main_dir.rstrip('/')}/*.parquet"))
     if not src_shards:
         raise FileNotFoundError(f"no parquet under {main_dir}")
 
-    import os as _os
-
     shard_pairs = []
     for s in src_shards:
-        bn = _os.path.basename(s)
+        bn = os.path.basename(s)
         attr = f"{attr_dir.rstrip('/')}/{bn}"
         shard_pairs.append({"source_shard": s, "attr_shard": attr, "basename": bn})
 
@@ -396,7 +408,7 @@ def build_steps(
             name="deduped",
             override_output_path=f"{bucket}/deduped_{dedup_rule}",
             deps=[normalize, verified],
-            fn=lambda op: apply_verified_dups(normalize, verified, op, lambda record: {"text": record["text"]}),
+            fn=lambda op: apply_verified_dups(normalize, verified, op, _carry_provenance),
         )
         stats_dir = f"{bucket}/stats_{dedup_rule}"
         rule_params = {"rule": dedup_rule, "verified_path": verified.output_path, **C075_PARAMS.model_dump(mode="json")}

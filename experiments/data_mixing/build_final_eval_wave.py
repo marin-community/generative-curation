@@ -37,8 +37,23 @@ from experiments.scaling_law_sweeps.region_tracker import REGION_TO_BUCKET
 
 logger = logging.getLogger(__name__)
 
-CORPORA = ("dclm_10k", "high_quality_10k", "resiliparse_10k", "lpv11_fastpipe_v1_10k", "lpv11_fastpipe_v2_10k")
-REGIONS = ("us-east5", "us-central1", "europe-west4", "us-west4", "us-east1")
+CORPORA = (
+    "dclm_10k",
+    "high_quality_10k",
+    "resiliparse_10k",
+    "lpv11_fastpipe_v1_10k",
+    "lpv11_fastpipe_v2_10k",
+    "atlantic_cc_10k",
+    "dclm_repro_10k",
+    "fineweb_repro_10k",
+    "fineweb_edu_repro_10k",
+    "nemotron_repro_org_10k",
+    "nemotron_repro_full_10k",
+    "gc_cascade_c075_10k",
+    "gc_llm_c075_10k",
+    "resiliparse_c075_10k",
+)
+REGIONS = ("us-east5", "us-central1", "europe-west4", "us-west4", "us-east1", "us-central2")
 
 # us-west4 has only v5litepod-*; everything else has the launcher's defaults.
 VARIANT_BY_GROUP = {"usw4": "v5litepod-4", "rest": None}

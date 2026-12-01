@@ -31,6 +31,7 @@ from experiments.scaling_law_sweeps.completed_adamh import (
 from experiments.scaling_law_sweeps.data_curation_math import (
     TOTAL_WARCS_CC,
     CurationMethod,
+    CacheStage,
     EpochedCurationMethod,
     GridMixCurationMethod,
     ReweightedCurationMethod,
@@ -283,6 +284,10 @@ _D_OBS_DEFAULTS: dict[str, int] = {
     "sysprompt30b_998m_4p8e19_A-v1": 7905700747,
     "sysprompt30b_998m_4p8e19_C-v1": 7775833179,
     "sysprompt30b_998m_4p8e19_D-v1": 7840834138,
+    # D's halves for the curriculum arms (schedule-split): P prompted, U1/U2 bare.
+    "sysprompt30b_998m_4p8e19_P-v1": 3951771555,
+    "sysprompt30b_998m_4p8e19_U1-v1": 1943280724,
+    "sysprompt30b_998m_4p8e19_U2-v1": 1945781859,
     # full labeled pool (6,526 blocks) for the delphi isoFLOP grid
     "sysprompt30b_full_labeled_A-v1": 16435138759,
     "sysprompt30b_full_labeled_C-v1": 16162997434,
@@ -394,6 +399,53 @@ _D_OBS_DEFAULTS: dict[str, int] = {
     # 79,582,522 docs. Cache is us-east5 ONLY (-41e20bf = HEAD when tokenized, 2026-09-06).
     # Token count from the cache ledger (train/shard_ledger.json), not hand-derived.
     "lpv11_fastpipe_v2_decon_10364warcs-41e20bf": 91_653_647_234,
+    # Atlantic-CC (fused v2.1 cascade, GLOBAL c075 dedup over 8,582,115 WARCs + decon) restricted to the
+    # same 10,364 WARCs by filtering the released corpus (subset_release_to_warcs.py --export): the fair,
+    # released-data counterpart of lpv11_fastpipe_v2. 13,186,688 docs. Cache us-east5 ONLY
+    # (-eef2f94f0d = HEAD when tokenized, 2026-11-02). Token count from train/.stats.json.
+    "atlantic_cc_released_10364warcs-eef2f94f0d": 23_475_610_169,
+    # DCLM-Baseline re-run with DCLM's own code (commit 361714b: heuristics, BFF over the whole pool,
+    # OH-2.5+ELI5 fastText) on the public DCLM-Pool text of the same 10,364 WARCs
+    # (experiments/dclm_repro). 7,121,733 docs; 91.8% of dclm_10k's docs are in it, and it is larger
+    # because its dedup sees only this pool. Cache us-central2 + us-central1 + us-east5. Token count
+    # from train/.stats.json.
+    "dclm_400m_1x_repro-361714b": 9_474_936_557,
+    # FineWeb re-run with HF's datatrove (v0.2.0 + pre-#133 Gopher, deps resolved as of 2024-01-20,
+    # examples/fineweb.py stages incl. per-dump MinHash in HF's task layout) on the raw WARCs of the
+    # same 10,364 WARCs (experiments/fineweb_repro). 68,911,557 docs; larger than fineweb_cc_10k
+    # because its dedup sees only these WARCs of each dump. Cache us-central2 + us-central1 + us-east5.
+    # Token count from train/.stats.json.
+    "fineweb_400m_1x_repro-6d06210": 44_754_216_144,
+    # FineWeb-Edu (int_score >= 3 from HF's classifier, run with HF's run_edu_bert.py code) over
+    # fineweb_400m_1x_repro: 3,828,939 docs. Cache us-central2 + us-central1 + us-east5. Token count
+    # from train/.stats.json.
+    "fineweb_edu_400m_1x_repro-6d06210": 3_894_991_324,
+    # Nemotron-CC re-run on the raw WARCs of the same 10,364 WARCs (experiments/nemotron_repro; NeMo Curator
+    # v0.4.1 = 04cca83 extraction/heuristics, global exact+fuzzy dedup, exact-substring dedup per eighth of
+    # the 99 snapshots, release-fitted classifier-ensemble labels): the ORGANIC documents only (all five
+    # quality labels, no synthetic data). 86,364,938 docs. Cache us-central2 only. Token count from
+    # train/.stats.json.
+    "nemotron_400m_1x_repro_org-04cca83": 69_179_291_184,
+    # The same organic documents plus their synthetic data (64,912,275 generated documents): 151,277,213
+    # docs. Cache us-central2 only. Token count from train/.stats.json.
+    "nemotron_400m_1x_repro_full-04cca83": 95_246_536_426,
+    # GC-Cascade with the dedup and decon Atlantic-CC shipped: the Atlantic-CC 400M-1x pool (the fused v2.1
+    # cascade's kept documents on these 10,364 WARCs, rdedup c075 = containment_ngram3_v2 at 0.75, then decon v4
+    # filter-full-val-pooldf1000-codedf100; = HF commoncrawl/atlantic-cc-400m-1x-v1.0 minus its contaminated
+    # split). Replaces lpv11_fastpipe_v2's 286/26/5 dedup + CORE v2 decon. 82,344,888 docs. Cache us-central2
+    # only. Token count from train/.stats.json.
+    "atlantic_cc_400m_1x_v1_10364warcs-eef2f94f0d": 103_539_122_178,
+    # The Resiliparse baseline with the dedup and decon Atlantic-CC shipped: c075 fuzzy dedup of the full
+    # 10,364-WARC resiliparse extraction (dedup_resiliparse_warc_scaling.py), then decon v4
+    # filter-full-val-pooldf1000-codedf100 against the 8M pool's reference lists. Replaces resiliparse_10k's
+    # 286/26/5 dedup + CORE v2 decon. 320,604,605 docs. Cache us-central2 only. Token count from
+    # train/.stats.json.
+    "resiliparse_c075_decon_10364warcs-eef2f94f0d": 387_530_349_605,
+    # GC-LLM (lpv11 LLM extraction) with the dedup and decon Atlantic-CC shipped: reapply_verified_dedup c075,
+    # then decon v4 filter-full-val-pooldf1000-codedf100. Replaces lpv11_10k's 286/26/5 dedup + CORE v2 decon.
+    # 83,439,514 docs. Like lpv11_10k a GRID-ONLY corpus: the tokenized/ path is a sentinel that is never
+    # read; d_obs is the grid_store total (validate_grid_domains, us-central1/us-east5/us-east1 identical).
+    "gc_llm_c075_decon_10364warcs-gridonly": 128_306_662_707,
     # lpv11 (llm_pipeline_v1_1 LLM extraction, NOT the fastpipe cascade), full 10,364 WARCs:
     # dedup 286/26/5/seed42 (text_cap_chars=None) -> CORE v2 decon n=15 -> marin-tokenizer.
     # 80,728,641 docs. **No flat single-corpus cache was ever built for this corpus** -- only the
@@ -464,6 +516,23 @@ def _method(
         reproduce_per_region=reproduce_per_region,
         pin_region=pin_region,
         loss_weights_key=loss_weights_key,
+    )
+
+
+def _schedule_method(name: str, tag: str, order: tuple[str, ...]) -> StagedCurationMethod:
+    """A curriculum over one scale's ``sysprompt30b_{tag}_{split}-v1`` caches, each consumed once in ``order``."""
+    caches = [f"sysprompt30b_{tag}_{split}-v1" for split in order]
+    tokens = [_D_OBS_DEFAULTS[c] for c in caches]
+    return StagedCurationMethod(
+        name=name,
+        tokenized_rel_path=f"tokenized/{caches[0]}/",
+        d_obs_tokens=sum(tokens),
+        head_tokens=tokens[0],
+        later_stages=tuple(
+            CacheStage(f"tokenized/{c}/", t) for c, t in zip(caches[1:], tokens[1:], strict=True)
+        ),
+        sampled_warcs=EXPC_SAMPLED_WARCS,
+        pin_region="us-central1",
     )
 
 
@@ -781,6 +850,15 @@ METHODS: dict[str, CurationMethod] = {
         "lpv11_10k",
         r_stem="natural",
     ),
+    # GC-LLM's unmixed arm under the shipped dedup + decon, built like lpv11_10k_natural: the grid sampled at
+    # each cell's natural token share (mixtures/gc_llm_c075_10k_natural.json, from the store's cell counts).
+    # Grid store us-central1 + us-east5 + us-east1.
+    "gc_llm_c075_10k_natural": _grid_mix_method(
+        "gc_llm_c075_10k_natural",
+        "gc_llm_c075_decon_10364warcs-gridonly",
+        "gc_llm_c075_10k",
+        r_stem="natural",
+    ),
     # Nemotron olmixexact arm (fit solved 2026-09-04, 363/363 swarm runs, status=optimal).
     # Grid partitions the nemotron_10k base cache: grid total 10,130,086,891 vs base
     # d_obs 10,130,086,896 — a 5-token (5e-10 relative) per-cell rounding gap, same corpus.
@@ -1043,6 +1121,99 @@ METHODS: dict[str, CurationMethod] = {
         mixture_tag="_mmlu_social_sciences_clp_lambda0p05",
         r_stem="R1e11_k20",
     ),
+    # DCLM-Baseline reproduction (dclm_repro_10k): the paper's general mix (λ=0.01, R=30B) and its
+    # three MMLU domain mixes (λ=0.05, R=100B), all k=20, fit on the repro's own 363-run swarm.
+    # Grid store in us-central1 + us-central2 + us-east1.
+    "dclm_repro_10k_mix_olmixexact_lambda0p01": _grid_mix_method(
+        "dclm_repro_10k_mix_olmixexact_lambda0p01",
+        "dclm_400m_1x_repro-361714b",
+        "dclm_repro_10k",
+        mixture_tag="_olmixexact_lambda0p01",
+    ),
+    "dclm_repro_10k_mix_mmlu_stem_clp_r100k20_lambda0p05": _grid_mix_method(
+        "dclm_repro_10k_mix_mmlu_stem_clp_r100k20_lambda0p05",
+        "dclm_400m_1x_repro-361714b",
+        "dclm_repro_10k",
+        mixture_tag="_mmlu_stem_clp_lambda0p05",
+        r_stem="R1e11_k20",
+    ),
+    "dclm_repro_10k_mix_mmlu_humanities_clp_r100k20_lambda0p05": _grid_mix_method(
+        "dclm_repro_10k_mix_mmlu_humanities_clp_r100k20_lambda0p05",
+        "dclm_400m_1x_repro-361714b",
+        "dclm_repro_10k",
+        mixture_tag="_mmlu_humanities_clp_lambda0p05",
+        r_stem="R1e11_k20",
+    ),
+    "dclm_repro_10k_mix_mmlu_social_sciences_clp_r100k20_lambda0p05": _grid_mix_method(
+        "dclm_repro_10k_mix_mmlu_social_sciences_clp_r100k20_lambda0p05",
+        "dclm_400m_1x_repro-361714b",
+        "dclm_repro_10k",
+        mixture_tag="_mmlu_social_sciences_clp_lambda0p05",
+        r_stem="R1e11_k20",
+    ),
+    # FineWeb reproduction (fineweb_repro_10k): the same four paper arms, fit on its own 363-run swarm.
+    # Grid store in us-central1 + us-central2 + us-east5 + us-east1.
+    "fineweb_repro_10k_mix_olmixexact_lambda0p01": _grid_mix_method(
+        "fineweb_repro_10k_mix_olmixexact_lambda0p01",
+        "fineweb_400m_1x_repro-6d06210",
+        "fineweb_repro_10k",
+        mixture_tag="_olmixexact_lambda0p01",
+    ),
+    "fineweb_repro_10k_mix_mmlu_stem_clp_r100k20_lambda0p05": _grid_mix_method(
+        "fineweb_repro_10k_mix_mmlu_stem_clp_r100k20_lambda0p05",
+        "fineweb_400m_1x_repro-6d06210",
+        "fineweb_repro_10k",
+        mixture_tag="_mmlu_stem_clp_lambda0p05",
+        r_stem="R1e11_k20",
+    ),
+    "fineweb_repro_10k_mix_mmlu_humanities_clp_r100k20_lambda0p05": _grid_mix_method(
+        "fineweb_repro_10k_mix_mmlu_humanities_clp_r100k20_lambda0p05",
+        "fineweb_400m_1x_repro-6d06210",
+        "fineweb_repro_10k",
+        mixture_tag="_mmlu_humanities_clp_lambda0p05",
+        r_stem="R1e11_k20",
+    ),
+    "fineweb_repro_10k_mix_mmlu_social_sciences_clp_r100k20_lambda0p05": _grid_mix_method(
+        "fineweb_repro_10k_mix_mmlu_social_sciences_clp_r100k20_lambda0p05",
+        "fineweb_400m_1x_repro-6d06210",
+        "fineweb_repro_10k",
+        mixture_tag="_mmlu_social_sciences_clp_lambda0p05",
+        r_stem="R1e11_k20",
+    ),
+    # Nemotron-CC reproduction, organic only (nemotron_repro_org_10k) and organic + synthetic
+    # (nemotron_repro_full_10k): the same four paper arms, each fit on its own 363-run swarm.
+    # Grid stores in us-central1 + us-east5 + us-east1 (not us-central2).
+    **{
+        f"{grid}_mix_{arm}": _grid_mix_method(f"{grid}_mix_{arm}", base, grid, mixture_tag=f"_{tag}", r_stem=r_stem)
+        for grid, base in (
+            ("nemotron_repro_org_10k", "nemotron_400m_1x_repro_org-04cca83"),
+            ("nemotron_repro_full_10k", "nemotron_400m_1x_repro_full-04cca83"),
+        )
+        for arm, tag, r_stem in (
+            ("olmixexact_lambda0p01", "olmixexact_lambda0p01", "R3e10_k20"),
+            ("mmlu_stem_clp_r100k20_lambda0p05", "mmlu_stem_clp_lambda0p05", "R1e11_k20"),
+            ("mmlu_humanities_clp_r100k20_lambda0p05", "mmlu_humanities_clp_lambda0p05", "R1e11_k20"),
+            ("mmlu_social_sciences_clp_r100k20_lambda0p05", "mmlu_social_sciences_clp_lambda0p05", "R1e11_k20"),
+        )
+    },
+    # The same four paper arms for the shipped-dedup (c075 + decon v4) re-runs, each fit on its own swarm. Each
+    # grid holds exactly its base corpus's documents (GC-Cascade 82,344,888, Resiliparse 320,604,605); token totals
+    # differ from d_obs by <1e-5 (899k of 103.5B, 2.8M of 387.5B), and GC-LLM's d_obs is its grid total. Grid
+    # stores: GC-Cascade and GC-LLM us-central1 + us-east5 + us-east1; Resiliparse us-central2 only.
+    **{
+        f"{grid}_mix_{arm}": _grid_mix_method(f"{grid}_mix_{arm}", base, grid, mixture_tag=f"_{tag}", r_stem=r_stem)
+        for grid, base in (
+            ("gc_cascade_c075_10k", "atlantic_cc_400m_1x_v1_10364warcs-eef2f94f0d"),
+            ("gc_llm_c075_10k", "gc_llm_c075_decon_10364warcs-gridonly"),
+            ("resiliparse_c075_10k", "resiliparse_c075_decon_10364warcs-eef2f94f0d"),
+        )
+        for arm, tag, r_stem in (
+            ("olmixexact_lambda0p01", "olmixexact_lambda0p01", "R3e10_k20"),
+            ("mmlu_stem_clp_r100k20_lambda0p05", "mmlu_stem_clp_lambda0p05", "R1e11_k20"),
+            ("mmlu_humanities_clp_r100k20_lambda0p05", "mmlu_humanities_clp_lambda0p05", "R1e11_k20"),
+            ("mmlu_social_sciences_clp_r100k20_lambda0p05", "mmlu_social_sciences_clp_lambda0p05", "R1e11_k20"),
+        )
+    },
     "nemotron_full_10k_mix_cultural_clp_r100k20_lambda0p05": _grid_mix_method(
         "nemotron_full_10k_mix_cultural_clp_r100k20_lambda0p05",
         "dclm_400m_1x_10k_nemotron_full-3dcb75",
@@ -1535,11 +1706,17 @@ METHODS: dict[str, CurationMethod] = {
         name="sysprompt30b_447m_9e18_E",
         tokenized_rel_path="tokenized/sysprompt30b_447m_9e18_AH-v1/",
         d_obs_tokens=3647128094,
-        tail_rel_path="tokenized/sysprompt30b_447m_9e18_CT-v1/",
         head_tokens=2929490568,
-        tail_tokens=717637526,
+        later_stages=(CacheStage("tokenized/sysprompt30b_447m_9e18_CT-v1/", 717637526),),
         sampled_warcs=EXPC_SAMPLED_WARCS,
         pin_region="us-central1",
+    ),
+    # Curriculum arms over arm D's halves (P = its prompted half, U1/U2 = its bare half
+    # split in two): the same documents and prompts as D, only the order differs.
+    "sysprompt30b_998m_4p8e19_SB": _schedule_method("sysprompt30b_998m_4p8e19_SB", "998m_4p8e19", ("P", "U1", "U2")),
+    "sysprompt30b_998m_4p8e19_BS": _schedule_method("sysprompt30b_998m_4p8e19_BS", "998m_4p8e19", ("U1", "U2", "P")),
+    "sysprompt30b_998m_4p8e19_BSB": _schedule_method(
+        "sysprompt30b_998m_4p8e19_BSB", "998m_4p8e19", ("U1", "P", "U2")
     ),
     # --- Random 3000-WARC sample (independent from the head-biased 3000-WARC
     #     methods; uniform draw seed 0, manifest baseline_warcs_3000_random.txt).
@@ -1865,6 +2042,69 @@ METHODS: dict[str, CurationMethod] = {
     "lpv11_fastpipe_v2": _method(
         "lpv11_fastpipe_v2",
         "lpv11_fastpipe_v2_decon_10364warcs-41e20bf",
+        sampled_warcs=EXPC_SAMPLED_WARCS,
+    ),
+    # Atlantic-CC released corpus filtered to the 10k WARCs (global dedup): the fair comparison arm
+    # for lpv11_fastpipe_v2 and the released-data baselines. Cache us-east5 ONLY -> no pin; launch
+    # with --allowed-regions us-east5. Grid store: gs://marin-us-east5/datakit/store/atlantic_cc_10k_gridv1.
+    "atlantic_cc_10k": _method(
+        "atlantic_cc_10k",
+        "atlantic_cc_released_10364warcs-eef2f94f0d",
+        sampled_warcs=EXPC_SAMPLED_WARCS,
+    ),
+    # DCLM-Baseline reproduced end to end on the 10k WARCs (see _D_OBS_DEFAULTS); the comparison arm
+    # for dclm_10k. Cache in us-central1/us-central2/us-east5 -> no pin; launch with
+    # --allowed-regions us-central1 us-central2 us-east5.
+    "dclm_repro_10k": _method(
+        "dclm_repro_10k",
+        "dclm_400m_1x_repro-361714b",
+        sampled_warcs=EXPC_SAMPLED_WARCS,
+    ),
+    # FineWeb reproduced end to end on the 10k WARCs (see _D_OBS_DEFAULTS); the comparison arm for
+    # fineweb_cc_10k. Cache in us-central1/us-central2/us-east5 -> no pin; launch with
+    # --allowed-regions us-central1 us-central2 us-east5.
+    "fineweb_repro_10k": _method(
+        "fineweb_repro_10k",
+        "fineweb_400m_1x_repro-6d06210",
+        sampled_warcs=EXPC_SAMPLED_WARCS,
+    ),
+    # FineWeb-Edu reproduced on top of fineweb_repro_10k; the comparison arm for fineweb_edu_10k.
+    # Cache in us-central1/us-central2/us-east5 -> no pin; launch with
+    # --allowed-regions us-central1 us-central2 us-east5.
+    "fineweb_edu_repro_10k": _method(
+        "fineweb_edu_repro_10k",
+        "fineweb_edu_400m_1x_repro-6d06210",
+        sampled_warcs=EXPC_SAMPLED_WARCS,
+    ),
+    # Nemotron-CC reproduced on the 10k WARCs, organic documents only (see _D_OBS_DEFAULTS); compare with
+    # the released-data nemotron_10k. Cache us-central2 only -> no pin; launch with
+    # --allowed-regions us-central2.
+    "nemotron_repro_org_10k": _method(
+        "nemotron_repro_org_10k",
+        "nemotron_400m_1x_repro_org-04cca83",
+        sampled_warcs=EXPC_SAMPLED_WARCS,
+    ),
+    # The same organic documents plus their synthetic data (Mistral NeMo 12B Instruct, NeMo Curator's five
+    # Nemotron-CC tasks); compare with the released-data nemotron_10k. Cache us-central2 only -> no pin;
+    # launch with --allowed-regions us-central2.
+    "nemotron_repro_full_10k": _method(
+        "nemotron_repro_full_10k",
+        "nemotron_400m_1x_repro_full-04cca83",
+        sampled_warcs=EXPC_SAMPLED_WARCS,
+    ),
+    # GC-Cascade under the shipped Atlantic-CC dedup + decon (see _D_OBS_DEFAULTS); the paper's
+    # lpv11_fastpipe_v2 used the older 286/26/5 dedup. Cache us-central2 only -> no pin; launch with
+    # --allowed-regions us-central2.
+    "gc_cascade_c075_10k": _method(
+        "gc_cascade_c075_10k",
+        "atlantic_cc_400m_1x_v1_10364warcs-eef2f94f0d",
+        sampled_warcs=EXPC_SAMPLED_WARCS,
+    ),
+    # Resiliparse under the shipped Atlantic-CC dedup + decon (see _D_OBS_DEFAULTS); resiliparse_10k used the
+    # older 286/26/5 dedup. Cache us-central2 only -> no pin; launch with --allowed-regions us-central2.
+    "resiliparse_c075_10k": _method(
+        "resiliparse_c075_10k",
+        "resiliparse_c075_decon_10364warcs-eef2f94f0d",
         sampled_warcs=EXPC_SAMPLED_WARCS,
     ),
     # Extractor ablation arm B (see _D_OBS_DEFAULTS): lpv11_fastpipe_v2's documents, upstream

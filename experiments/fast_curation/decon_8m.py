@@ -61,8 +61,8 @@ from fray.types import ResourceConfig
 from marin.datakit.decon import _discover_eval_files, _load_drop_sets, _write_drop_set
 from rigging.filesystem.storage_path import StoragePath
 from zephyr import counters
-from zephyr.dataset import Dataset, ShardInfo
 from zephyr.context import ZephyrContext
+from zephyr.dataset import Dataset, ShardInfo
 from zephyr.readers import load_file
 
 from experiments.datakit.decontam.config import (
@@ -152,9 +152,16 @@ SAMPLE_PER_FILE = 2_100
 FLAGGED_SAMPLE_PER_FILE = 8
 MANIFEST_READ_THREADS = 64
 AUDIT_FILES = 3_000
-ID_FIELD = "doc_id"
+# The 8M pool's document id. Other pools pass theirs with --id-field (unique within a file).
+DEFAULT_ID_FIELD = "doc_id"
+# --id-field for pools whose records carry no id (the Resiliparse baseline: text + url): a document is keyed
+# by its line number in its file, which mark and filter both read in file order.
+ROW_INDEX_ID = "@row"
 INPUT_SUFFIX = ".jsonl.gz"
 INDEX_BATCH_ROWS = 1_000_000
+# Worker disk for the streaming steps (pool-totals, mark, filter): the node-local bloom copy plus slack. The
+# 64g default fits no busy us-central2 v4 host (~84 GB disk, most of it held by the TPU task beside it).
+STREAMING_WORKER_DISK = "16g"
 STEPS = [
     "sample",
     "bloom",
@@ -162,6 +169,7 @@ STEPS = [
     "bloom-val",
     "dropsets",
     "mark",
+    "pool-totals",
     "candidate-counts",
     "pool-counts",
     "pool-reduce",
@@ -216,6 +224,7 @@ def _paths(pool: str) -> dict[str, str]:
         "index": f"{decon}/bloom-full/eval_hash_index.parquet",
         "val_index": f"{decon}/bloom-{EvalSet.FULL_VAL}/val_index.parquet",
         "export": f"{pool}/EXPORT.json",
+        "pool_totals": f"{decon}/pool_totals.json",
     }
 
 
@@ -306,7 +315,7 @@ def _sample_file(path: str, k: int, seed: int) -> list[dict]:
     rng = random.Random(seed)
     keep: list[dict] = []
     for n, record in enumerate(_read_jsonl(path)):
-        row = {"id": record[ID_FIELD], "text": record["text"], "snapshot": record["snapshot"]}
+        row = {"id": record[DEFAULT_ID_FIELD], "text": record["text"], "snapshot": record["snapshot"]}
         if len(keep) < k:
             keep.append(row)
         elif (j := rng.randrange(n + 1)) < k:
@@ -930,20 +939,25 @@ def _attributes_path(p: dict[str, str], input_path: str, kind: str = "main") -> 
     return f"{p['attributes']}/outputs/{kind}/{name}"
 
 
-def _mark_shard(pool: str):
+def _doc_id(record: dict, id_field: str, row: int) -> str:
+    return str(row) if id_field == ROW_INDEX_ID else record[id_field]
+
+
+def _mark_shard(pool: str, reference: str, id_field: str):
     p = _paths(pool)
 
     def run(paths: Iterator[str], shard: ShardInfo) -> Iterator[dict]:
-        bf = _load_bloom(_bloom_path(pool, MARK_EVAL_SET))
+        bf = _load_bloom(_bloom_path(reference, MARK_EVAL_SET))
         for input_path in paths:
             rows, reservoir = [], []
             rng = random.Random(input_path)
             n_flagged = 0
-            for record in _read_jsonl(input_path):
+            for row, record in enumerate(_read_jsonl(input_path)):
+                doc_id = _doc_id(record, id_field, row)
                 score, matched = _document_overlap_and_matches(record["text"], bf, MARK_NGRAM)
                 rows.append(
                     {
-                        "id": record[ID_FIELD],
+                        "id": doc_id,
                         "contaminated": bool(matched),
                         "max_overlap": score,
                         "matched_hashes": matched,
@@ -953,7 +967,7 @@ def _mark_shard(pool: str):
                     continue
                 n_flagged += 1
                 flagged = {
-                    "id": record[ID_FIELD],
+                    "id": doc_id,
                     "text": record["text"],
                     "max_overlap": score,
                     "matched_hashes": matched,
@@ -976,8 +990,8 @@ def _mark_shard(pool: str):
     return run
 
 
-def mark(pool: str, max_workers: int, part: int, num_parts: int) -> None:
-    """Mark every doc against the ``MARK_EVAL_SET`` bloom with no drop set and one required phrase.
+def mark(pool: str, reference: str, id_field: str, max_workers: int, part: int, num_parts: int) -> None:
+    """Mark every doc against *reference*'s ``MARK_EVAL_SET`` bloom with no drop set and one required phrase.
 
     A Zephyr pool holds at most 1,000 Iris workers, so the pool is marked as ``num_parts`` disjoint
     jobs (``part`` in ``[0, num_parts)``). Files whose attributes already exist are skipped, so a
@@ -992,9 +1006,11 @@ def mark(pool: str, max_workers: int, part: int, num_parts: int) -> None:
     if not files:
         return
     # The full-val bloom is ~1.5 GB; a worker holds it once (decon_v4._load_bloom caches per process).
-    resources = ResourceConfig(cpu=2, ram="8g")
+    resources = ResourceConfig(cpu=2, ram="8g", disk=STREAMING_WORKER_DISK)
     ctx = ZephyrContext(name=f"decon-8m-mark-{part}", resources=resources, max_workers=max_workers)
-    outcome = ctx.execute(Dataset.from_list(files).map_shard(_mark_shard(pool)), map_task_resources=resources)
+    outcome = ctx.execute(
+        Dataset.from_list(files).map_shard(_mark_shard(pool, reference, id_field)), map_task_resources=resources
+    )
     logger.info("mark part %d/%d: %s", part, num_parts, outcome.counters)
 
 
@@ -1158,12 +1174,12 @@ _REMOVED_SCHEMA = pa.schema(
 )
 
 
-def _filter_shard(pool: str, eval_set: EvalSet, drop_hashes: frozenset[int], extras: str):
+def _filter_shard(pool: str, reference: str, id_field: str, eval_set: EvalSet, drop_hashes: frozenset[int], extras: str):
     p = _paths(pool)
     f = _filter_paths(pool, eval_set, extras)
 
     def run(paths: Iterator[str], shard: ShardInfo) -> Iterator[dict]:
-        bf = _load_bloom(_bloom_path(pool, eval_set))
+        bf = _load_bloom(_bloom_path(reference, eval_set))
         for input_path in paths:
             table = _read_parquet(_attributes_path(p, input_path)).select(["id", "contaminated"])
             candidates = {r["id"] for r in table.to_pylist() if r["contaminated"]}
@@ -1171,10 +1187,11 @@ def _filter_shard(pool: str, eval_set: EvalSet, drop_hashes: frozenset[int], ext
             removed = []
             kept = n = kept_chars = removed_chars = seen_candidates = 0
             with StoragePath(f"{f['output']}/{name}").open("wb") as raw, gzip.open(raw, "wt", encoding="utf-8") as out:
-                for record in _read_jsonl(input_path):
+                for row, record in enumerate(_read_jsonl(input_path)):
                     n += 1
+                    doc_id = _doc_id(record, id_field, row)
                     matched: list[int] = []
-                    if record[ID_FIELD] in candidates:
+                    if doc_id in candidates:
                         seen_candidates += 1
                         matched = removal_matches(record["text"], bf, drop_hashes)
                     if not matched:
@@ -1185,7 +1202,7 @@ def _filter_shard(pool: str, eval_set: EvalSet, drop_hashes: frozenset[int], ext
                     removed_chars += len(record["text"])
                     removed.append(
                         {
-                            "doc_id": record[ID_FIELD],
+                            "doc_id": doc_id,
                             "url": record.get("url"),
                             "snapshot": record.get("snapshot"),
                             "chars": len(record["text"]),
@@ -1217,13 +1234,19 @@ def _filter_shard(pool: str, eval_set: EvalSet, drop_hashes: frozenset[int], ext
 
 def filter_pool(
     pool: str,
+    reference: str,
+    id_field: str,
     max_workers: int,
     eval_set: EvalSet,
     drop_sets: DropSets,
     pool_min_df: int | None = None,
     code_min_df: int | None = None,
 ) -> None:
-    """Write the decontaminated copy, removing the mark candidates the hero rule still removes."""
+    """Write the decontaminated copy, removing the mark candidates the hero rule still removes.
+
+    The bloom and every drop set come from *reference* (the pool itself, or the 8M pool when
+    decontaminating a subset of it with the 8M run's frozen boilerplate lists).
+    """
     extras = _extras_suffix(pool_min_df, code_min_df)
     p, f = _paths(pool), _filter_paths(pool, eval_set, extras)
     files = _input_files(p["input"])
@@ -1232,10 +1255,13 @@ def filter_pool(
     todo = [x for x in files if f"{os.path.basename(x).removesuffix(INPUT_SUFFIX)}.parquet" not in done]
     logger.info("filter %s: %d of %d files left", eval_set, len(todo), len(files))
     if todo:
-        drop_hashes = _drop_hashes(pool, eval_set, drop_sets, pool_min_df=pool_min_df, code_min_df=code_min_df)
+        drop_hashes = _drop_hashes(reference, eval_set, drop_sets, pool_min_df=pool_min_df, code_min_df=code_min_df)
         ctx_name = f"decon-8m-filter-{eval_set}"
-        ctx = ZephyrContext(name=ctx_name, resources=ResourceConfig(cpu=1, ram="8g"), max_workers=max_workers)
-        ctx.execute(Dataset.from_list(todo).map_shard(_filter_shard(pool, eval_set, drop_hashes, extras)))
+        resources = ResourceConfig(cpu=1, ram="8g", disk=STREAMING_WORKER_DISK)
+        ctx = ZephyrContext(name=ctx_name, resources=resources, max_workers=max_workers)
+        ctx.execute(
+            Dataset.from_list(todo).map_shard(_filter_shard(pool, reference, id_field, eval_set, drop_hashes, extras))
+        )
     totals = _filter_totals(pool, eval_set, len(files), extras)
     totals.update(
         files=len(files),
@@ -1245,6 +1271,7 @@ def filter_pool(
         min_matched_features=MIN_MATCHED_FEATURES,
         pool_drop_min_df=pool_min_df,
         code_drop_min_df=code_min_df,
+        reference_pool=reference,
     )
     with StoragePath(f["summary"]).open("w") as fh:
         json.dump(totals, fh, indent=1)
@@ -1265,17 +1292,69 @@ def _filter_totals(pool: str, eval_set: EvalSet, n_files: int, extras: str = "")
         raise RuntimeError(f"{len(parts)} removed-doc sidecars for {n_files} input files")
     with concurrent.futures.ThreadPoolExecutor(MANIFEST_READ_THREADS) as ex:
         per_file = list(ex.map(_sidecar_totals, parts))
-    with StoragePath(f"{pool}/stats/rdedup_stats.json").open("r") as fh:
-        pool_stats = json.load(fh)["c075"]
+    docs_in, chars_in = _c075_pool_totals(pool)
     docs_removed = sum(n for n, _ in per_file)
     chars_removed = sum(c for _, c in per_file)
     return {
-        "decon/docs_in": pool_stats["docs"],
+        "decon/docs_in": docs_in,
         "decon/docs_removed": docs_removed,
-        "decon/docs_kept": pool_stats["docs"] - docs_removed,
+        "decon/docs_kept": docs_in - docs_removed,
         "decon/chars_removed": chars_removed,
-        "decon/chars_kept": pool_stats["chars"] - chars_removed,
+        "decon/chars_kept": chars_in - chars_removed,
     }
+
+
+def _c075_pool_totals(pool: str) -> tuple[int, int]:
+    """Documents and characters in ``{pool}/deduped_c075``, from whichever dedup driver built it.
+
+    rdedup pools (the 8M run, the DCLM pools) write ``stats/rdedup_stats.json``; a tree re-judged by
+    ``reapply_verified_dedup`` writes ``survival_c075/survival.json``, whose survivors are its documents
+    minus the c075 removals. A pool whose dedup driver records neither (the Resiliparse baseline) is
+    counted by the ``pool-totals`` step.
+    """
+    rdedup, survival = StoragePath(f"{pool}/stats/rdedup_stats.json"), StoragePath(f"{pool}/survival_c075/survival.json")
+    counted = StoragePath(_paths(pool)["pool_totals"])
+    if rdedup.exists():
+        with rdedup.open("r") as fh:
+            stats = json.load(fh)["c075"]
+        return stats["docs"], stats["chars"]
+    if survival.exists():
+        with survival.open("r") as fh:
+            stats = json.load(fh)
+        return stats["docs"] - stats["c075_removed_docs"], stats["chars"] - stats["c075_removed_chars"]
+    if counted.exists():
+        with counted.open("r") as fh:
+            stats = json.load(fh)
+        return stats["docs"], stats["chars"]
+    raise FileNotFoundError(f"{pool} has none of {rdedup}, {survival}, {counted} (run pool-totals)")
+
+
+def _count_shard(paths: Iterator[str], shard: ShardInfo) -> Iterator[dict]:
+    for input_path in paths:
+        docs = chars = 0
+        for record in _read_jsonl(input_path):
+            docs += 1
+            chars += len(record["text"])
+        yield {"file": input_path, "docs": docs, "chars": chars}
+
+
+def pool_totals(pool: str, max_workers: int) -> None:
+    """Count the documents and characters of ``{pool}/deduped_c075`` into ``decon_v4/pool_totals.json``."""
+    p = _paths(pool)
+    files = _input_files(p["input"])
+    resources = ResourceConfig(cpu=1, ram="4g", disk=STREAMING_WORKER_DISK)
+    ctx = ZephyrContext(name="decon-8m-pool-totals", resources=resources, max_workers=max_workers)
+    per_file = {r["file"]: r for r in ctx.execute(Dataset.from_list(files).map_shard(_count_shard)).results}
+    if set(per_file) != set(files):
+        raise RuntimeError(f"counted {len(per_file)} files of {len(files)}")
+    totals = {
+        "files": len(files),
+        "docs": sum(r["docs"] for r in per_file.values()),
+        "chars": sum(r["chars"] for r in per_file.values()),
+    }
+    with StoragePath(p["pool_totals"]).open("w") as fh:
+        json.dump(totals, fh, indent=1)
+    logger.info("pool-totals: %s", totals)
 
 
 # ---- manifest -------------------------------------------------------------------------------------
@@ -1290,9 +1369,10 @@ def eval_name(eval_id: str) -> str:
     return m.group("name") if m else eval_id
 
 
-def manifest(pool: str, eval_set: EvalSet, extras: str = "") -> None:
+def manifest(pool: str, reference: str, eval_set: EvalSet, extras: str = "") -> None:
     """Concatenate one filter run's removed-doc sidecars, name the matched evals, write its export.json."""
     p, f = _paths(pool), _filter_paths(pool, eval_set, extras)
+    r = _paths(reference)
     parts = sorted(str(m) for m in StoragePath(f"{f['removed_parts']}/*.parquet").glob())
     # One small sidecar per pool file (~275k); read them concurrently.
     with concurrent.futures.ThreadPoolExecutor(MANIFEST_READ_THREADS) as ex:
@@ -1303,7 +1383,7 @@ def manifest(pool: str, eval_set: EvalSet, extras: str = "") -> None:
     evals_of: dict[int, set[str]] = {}
     with StoragePath(f["summary"]).open("r") as fh:
         summary = json.load(fh)
-    indexes = [p["index"], p["val_index"]] if eval_set == EvalSet.FULL_VAL else [p["index"]]
+    indexes = [r["index"], r["val_index"]] if eval_set == EvalSet.FULL_VAL else [r["index"]]
     for index in indexes:
         with StoragePath(index).open("rb") as fh:
             for batch in pq.ParquetFile(fh).iter_batches(columns=["hash", "eval_id"], batch_size=INDEX_BATCH_ROWS):
@@ -1359,6 +1439,16 @@ def main() -> None:
         choices=STEPS,
     )
     ap.add_argument("--pool", default=POOL, help="Pool root (override for smoke runs).")
+    ap.add_argument(
+        "--reference-pool",
+        help="mark/filter/manifest: read the bloom, drop sets and eval index from this pool (default: --pool).",
+    )
+    ap.add_argument(
+        "--id-field",
+        default=DEFAULT_ID_FIELD,
+        help=f"mark/filter: the record field that identifies a document within its file "
+        f"({ROW_INDEX_ID}: its line number).",
+    )
     ap.add_argument("--sample-dir", default=SAMPLE_DIR)
     ap.add_argument("--sample-files", type=int, default=SAMPLE_FILES)
     ap.add_argument("--sample-per-file", type=int, default=SAMPLE_PER_FILE)
@@ -1390,6 +1480,7 @@ def main() -> None:
         help="Also ignore phrases in at least this many StarCoderData files (from code-counts).",
     )
     args = ap.parse_args()
+    reference = args.reference_pool or args.pool
     if args.step in ("audit", "filter", "manifest", "export") and args.eval_set is None:
         ap.error(f"{args.step} needs --eval-set")
     if args.step == "sample":
@@ -1404,7 +1495,9 @@ def main() -> None:
         eval_sets = [args.eval_set] if args.eval_set else list(EvalSet)
         dropsets(args.pool, args.sample_dir, args.max_workers, eval_sets)
     elif args.step == "mark":
-        mark(args.pool, args.max_workers, args.part, args.num_parts)
+        mark(args.pool, reference, args.id_field, args.max_workers, args.part, args.num_parts)
+    elif args.step == "pool-totals":
+        pool_totals(args.pool, args.max_workers)
     elif args.step == "audit":
         audit(
             args.pool,
@@ -1418,7 +1511,14 @@ def main() -> None:
         )
     elif args.step == "filter":
         filter_pool(
-            args.pool, args.max_workers, args.eval_set, args.drop_sets, args.pool_drop_min_df, args.code_drop_min_df
+            args.pool,
+            reference,
+            args.id_field,
+            args.max_workers,
+            args.eval_set,
+            args.drop_sets,
+            args.pool_drop_min_df,
+            args.code_drop_min_df,
         )
     elif args.step == "candidate-counts":
         candidate_counts(args.pool, args.max_workers)
@@ -1429,7 +1529,7 @@ def main() -> None:
     elif args.step == "code-counts":
         code_counts(args.pool, args.max_workers)
     elif args.step == "manifest":
-        manifest(args.pool, args.eval_set, _extras_suffix(args.pool_drop_min_df, args.code_drop_min_df))
+        manifest(args.pool, reference, args.eval_set, _extras_suffix(args.pool_drop_min_df, args.code_drop_min_df))
     else:
         export(args.pool, args.eval_set, _extras_suffix(args.pool_drop_min_df, args.code_drop_min_df))
 

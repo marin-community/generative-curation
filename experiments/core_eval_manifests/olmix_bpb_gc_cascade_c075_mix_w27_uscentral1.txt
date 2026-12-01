@@ -1,0 +1,2 @@
+run_name,region,output_path
+curation-gc_cascade_c075_10k_mix_olmixexact_lambda0p01-expFM_natural-9e+19-d512-L6-B512,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_cascade_c075_10k_mix_olmixexact_lambda0p01-expFM_natural-9e+19-d512-L6-B512

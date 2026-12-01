@@ -1,0 +1,11 @@
+run_name,region,output_path
+olmix-gc_cascade_c075_10k-s42-K363-i0025-wa7d048ce,us-central2,gs://marin-us-central2/checkpoints/olmix-swarm/olmix-gc_cascade_c075_10k-s42-K363-i0025-wa7d048ce
+olmix-gc_cascade_c075_10k-s42-K363-i0026-w293be506,us-central2,gs://marin-us-central2/checkpoints/olmix-swarm/olmix-gc_cascade_c075_10k-s42-K363-i0026-w293be506
+olmix-gc_cascade_c075_10k-s42-K363-i0027-we21bbb03,us-central2,gs://marin-us-central2/checkpoints/olmix-swarm/olmix-gc_cascade_c075_10k-s42-K363-i0027-we21bbb03
+olmix-gc_cascade_c075_10k-s42-K363-i0028-wf8521bcd,us-central2,gs://marin-us-central2/checkpoints/olmix-swarm/olmix-gc_cascade_c075_10k-s42-K363-i0028-wf8521bcd
+olmix-gc_cascade_c075_10k-s42-K363-i0029-w4f6b900f,us-central2,gs://marin-us-central2/checkpoints/olmix-swarm/olmix-gc_cascade_c075_10k-s42-K363-i0029-w4f6b900f
+olmix-gc_cascade_c075_10k-s42-K363-i0310-wfa80d282,us-central2,gs://marin-us-central2/checkpoints/olmix-swarm/olmix-gc_cascade_c075_10k-s42-K363-i0310-wfa80d282
+olmix-gc_cascade_c075_10k-s42-K363-i0331-w104db3fd,us-central2,gs://marin-us-central2/checkpoints/olmix-swarm/olmix-gc_cascade_c075_10k-s42-K363-i0331-w104db3fd
+olmix-gc_cascade_c075_10k-s42-K363-i0334-w7758a85e,us-central2,gs://marin-us-central2/checkpoints/olmix-swarm/olmix-gc_cascade_c075_10k-s42-K363-i0334-w7758a85e
+olmix-gc_cascade_c075_10k-s42-K363-i0337-we0371011,us-central2,gs://marin-us-central2/checkpoints/olmix-swarm/olmix-gc_cascade_c075_10k-s42-K363-i0337-we0371011
+olmix-gc_cascade_c075_10k-s42-K363-i0338-w9359e804,us-central2,gs://marin-us-central2/checkpoints/olmix-swarm/olmix-gc_cascade_c075_10k-s42-K363-i0338-w9359e804

@@ -227,6 +227,102 @@ GRID_CORPORA: dict[str, GridCorpus] = {
         native_id_field="warc_record_id",
         post_decon=True,
     ),
+    # Atlantic-CC (the fused v2.1 cascade with GLOBAL c075 dedup over 8,582,115 WARCs + decon) restricted
+    # to the same 10,364 WARCs by filtering the released corpus
+    # (experiments/fast_curation/subset_release_to_warcs.py --export): the fair, released-data counterpart
+    # of lpv11_fastpipe_v2_10k. Same record shape and doc_id (WARC-Record-ID), 13.19M docs / 23.4B tokens.
+    "atlantic_cc_10k": GridCorpus(
+        "gs://marin-us-east5/documents/baseline_atlantic_cc_released_subset/10364warcs/deduped",
+        "us-east5",
+        Format.JSONL_GZ,
+        native_id_field="doc_id",
+        post_decon=True,
+    ),
+    # DCLM-Baseline reproduced with DCLM's code on DCLM-Pool text of the same 10,364 WARCs
+    # (experiments/dclm_repro), flattened into dclm_10k's record shape by experiments/dclm_repro/export.py.
+    # 7,121,733 docs in 100 shards; lives in us-east1, where its grid is built and its swarm runs.
+    "dclm_repro_10k": GridCorpus(
+        "gs://marin-us-east1/documents/dclm_400m_1x_repro",
+        "us-east1",
+        Format.JSONL_GZ,
+        native_id_field="warc_record_id",
+    ),
+    # FineWeb and FineWeb-Edu reproduced with datatrove's FineWeb pipeline on the same 10,364 WARCs
+    # (experiments/fineweb_repro), flattened into fineweb_cc_10k's record shape by
+    # experiments/fineweb_repro/export_grid.py: 68,911,557 and 3,828,939 docs. Both grids are built in
+    # us-central1 (v5p-8); label with --region us-central1 --output-base gs://marin-us-central1 --source native.
+    "fineweb_repro_10k": GridCorpus(
+        "gs://marin-us-central1/documents/fineweb_400m_1x_repro/grid_flat",
+        "us-central1",
+        Format.JSONL_GZ,
+        native_id_field="id",
+    ),
+    "fineweb_edu_repro_10k": GridCorpus(
+        "gs://marin-us-central1/documents/fineweb_edu_400m_1x_repro/grid_flat",
+        "us-central1",
+        Format.JSONL_GZ,
+        native_id_field="id",
+    ),
+    # Nemotron-CC reproduced with NeMo Curator v0.4.1 on the same 10,364 WARCs (experiments/nemotron_repro), organic
+    # documents only, flattened by experiments/nemotron_repro/export_grid.py: 86,364,938 docs. Grid built in
+    # us-central1 (v5p-8); label with --region us-central1 --output-base gs://marin-us-central1 --source native.
+    "nemotron_repro_org_10k": GridCorpus(
+        "gs://marin-us-central1/documents/nemotron_400m_1x_repro/grid_flat",
+        "us-central1",
+        Format.JSONL_GZ,
+        native_id_field="id",
+    ),
+    # The reproduction's synthetic documents (sdg.py generations, post-processed and flattened per SDG shard by
+    # experiments/nemotron_repro/export_grid_synth.py, url = the source page's), as exported in us-west4.
+    "nemotron_repro_synth_10k": GridCorpus(
+        "gs://marin-us-west4/documents/nemotron_400m_1x_repro/grid_flat_synth",
+        "us-west4",
+        Format.JSONL_GZ,
+        native_id_field="id",
+    ),
+    # Full Nemotron-CC repro (organic + synthetic): the organic shards plus the synthetic ones, with the organic
+    # shards' label and tokenize outputs copied in (experiments/nemotron_repro/assemble_full_grid.py), so the grid
+    # stages only process the synthetic shards. Labelled like the organic grid (us-central1, v5p-8).
+    "nemotron_repro_full_10k": GridCorpus(
+        "gs://marin-us-central1/documents/nemotron_400m_1x_repro/grid_flat_full",
+        "us-central1",
+        Format.JSONL_GZ,
+        native_id_field="id",
+    ),
+    # GC-Cascade with the dedup and decon Atlantic-CC shipped (rdedup c075 + decon v4 full-val): the Atlantic-CC
+    # 400M-1x pool, 82,344,888 docs in 334 shards, copied from us-central2 to label on us-central1 v5p-8.
+    # doc_id is the WARC record UUID.
+    "gc_cascade_c075_10k": GridCorpus(
+        "gs://marin-us-central1/documents/atlantic_cc_dclm_pools/400m-1x/deduped_c075_decon-full-val-pooldf1000-codedf100",
+        "us-central1",
+        Format.JSONL_GZ,
+        native_id_field="doc_id",
+        post_decon=True,
+    ),
+    # GC-LLM (lpv11_10k's llm_pipeline_v1_1 documents) with the dedup and decon Atlantic-CC shipped: the
+    # 286/26/5 fuzzy components re-judged under c075 (reapply_verified_dedup --provenance extracted, 83,456,746
+    # docs kept), then decon v4 filter-full-val-pooldf1000-codedf100 against the 8M pool's reference lists.
+    # Keys as lpv11_10k: {num_chunks, pipeline_id, snapshot, text, url, warc_file, warc_record_id}.
+    "gc_llm_c075_10k": GridCorpus(
+        "gs://marin-us-central1/documents/baseline_llm_pipeline_v1_1_deduped/10364warcs/"
+        "deduped_c075_decon-full-val-pooldf1000-codedf100",
+        "us-central1",
+        Format.JSONL_GZ,
+        native_id_field="warc_record_id",
+        post_decon=True,
+    ),
+    # The Resiliparse baseline with the dedup and decon Atlantic-CC shipped: c075 fuzzy dedup of the full
+    # 10,364-WARC extraction (dedup_resiliparse_warc_scaling.py, 9126 shards), then decon v4
+    # filter-full-val-pooldf1000-codedf100 against the 8M pool's reference lists (320,604,605 docs kept).
+    # Records are {text, url}: no native id. Lives in us-central2 only (v4-only), so its labelling, store and
+    # swarm run there.
+    "resiliparse_c075_10k": GridCorpus(
+        "gs://marin-us-central2/documents/baseline_resiliparse_10k_deduped/10364warcs_random/"
+        "deduped_c075_decon-full-val-pooldf1000-codedf100",
+        "us-central2",
+        Format.JSONL_GZ,
+        post_decon=True,
+    ),
     "lpv11_fastpipe_v2_upstreamrs_10k": GridCorpus(
         "gs://marin-us-east5/documents/baseline_lpv11_fastpipe_v2_upstreamrs_decon_deduped/10364warcs/deduped",
         "us-east5",

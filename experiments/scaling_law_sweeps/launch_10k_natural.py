@@ -193,6 +193,63 @@ METHOD_NAMES: tuple[str, ...] = (
     "fastpipe_v3_20",
     # lpv11-targeted cascade, full corpus (89.1B tokens); cache + pin us-east5.
     "lpv11_fastpipe_v1",
+    # Atlantic-CC released corpus filtered to the 10k WARCs (global dedup); cache us-east5 only.
+    "atlantic_cc_10k",
+    # DCLM-Baseline reproduced with DCLM's code on DCLM-Pool text of the same WARCs; cache
+    # us-central1/us-central2/us-east5.
+    "dclm_repro_10k",
+    # Its mix arms (paper Figs 4/5): general λ=0.01 R=30B + three MMLU domain mixes λ=0.05 R=100B.
+    # Grid store in us-central1 + us-central2 + us-east1.
+    "dclm_repro_10k_mix_olmixexact_lambda0p01",
+    "dclm_repro_10k_mix_mmlu_stem_clp_r100k20_lambda0p05",
+    "dclm_repro_10k_mix_mmlu_humanities_clp_r100k20_lambda0p05",
+    "dclm_repro_10k_mix_mmlu_social_sciences_clp_r100k20_lambda0p05",
+    # FineWeb reproduced with HF's datatrove on the raw WARCs of the same 10,364 WARCs; cache
+    # us-central1/us-central2/us-east5.
+    "fineweb_repro_10k",
+    # Its mix arms: general λ=0.01 R=30B + three MMLU domain mixes λ=0.05 R=100B.
+    # Grid store in us-central1 + us-central2 + us-east5 + us-east1.
+    "fineweb_repro_10k_mix_olmixexact_lambda0p01",
+    "fineweb_repro_10k_mix_mmlu_stem_clp_r100k20_lambda0p05",
+    "fineweb_repro_10k_mix_mmlu_humanities_clp_r100k20_lambda0p05",
+    "fineweb_repro_10k_mix_mmlu_social_sciences_clp_r100k20_lambda0p05",
+    # FineWeb-Edu (classifier score >= 3) over fineweb_repro_10k; cache us-central1/us-central2/us-east5.
+    "fineweb_edu_repro_10k",
+    # Nemotron-CC reproduced on the same 10,364 WARCs, organic documents only; cache us-central2.
+    "nemotron_repro_org_10k",
+    # The same plus its synthetic data (all five generation tasks); cache us-central2.
+    "nemotron_repro_full_10k",
+    # Their mix arms: general λ=0.01 R=30B + three MMLU domain mixes λ=0.05 R=100B, each fit on
+    # its own swarm. Grid stores in us-central1 + us-east5 + us-east1 (not us-central2).
+    *(
+        f"nemotron_repro_{v}_10k_mix_{arm}"
+        for v in ("org", "full")
+        for arm in (
+            "olmixexact_lambda0p01",
+            "mmlu_stem_clp_r100k20_lambda0p05",
+            "mmlu_humanities_clp_r100k20_lambda0p05",
+            "mmlu_social_sciences_clp_r100k20_lambda0p05",
+        )
+    ),
+    # GC-Cascade with Atlantic-CC's shipped dedup (c075) + decon v4; cache us-central2.
+    "gc_cascade_c075_10k",
+    # Resiliparse with Atlantic-CC's shipped dedup (c075) + decon v4; cache us-central2.
+    "resiliparse_c075_10k",
+    # GC-LLM with Atlantic-CC's shipped dedup (c075) + decon v4, unmixed: its grid sampled at natural token
+    # shares (grid-only corpus; store us-central1/us-east5/us-east1).
+    "gc_llm_c075_10k_natural",
+    # The c075 re-runs' mix arms: general λ=0.01 R=30B + three MMLU domain mixes λ=0.05 R=100B, each fit on its
+    # own swarm. Grid stores: GC-Cascade/GC-LLM us-central1 + us-east5 + us-east1; Resiliparse us-central2.
+    *(
+        f"{grid}_mix_{arm}"
+        for grid in ("gc_cascade_c075_10k", "gc_llm_c075_10k", "resiliparse_c075_10k")
+        for arm in (
+            "olmixexact_lambda0p01",
+            "mmlu_stem_clp_r100k20_lambda0p05",
+            "mmlu_humanities_clp_r100k20_lambda0p05",
+            "mmlu_social_sciences_clp_r100k20_lambda0p05",
+        )
+    ),
 )
 WIDTHS: tuple[int, ...] = (512, 1024, 1536, 2432, 3584)
 BASE_BUDGETS: tuple[float, ...] = (
@@ -334,6 +391,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "sweep's wall clock. `--max-budget 9e20` yields the 36-cell-per-arm grid.",
     )
     p.add_argument(
+        "--widths",
+        nargs="+",
+        type=int,
+        default=None,
+        choices=list(WIDTHS),
+        help="Keep only cells at these hidden sizes (e.g. 512 1536 2432 = 157M/998M/2.9B). The frozen grid is "
+        "unchanged; this just launches a width subset of it.",
+    )
+    p.add_argument(
         "--only",
         nargs="+",
         default=None,
@@ -396,6 +462,10 @@ def main(argv: list[str] | None = None) -> None:
             len(plans),
             sorted({f"{p.budget:.1e}" for p in plans if p.budget > args.max_budget}),
         )
+        plans = kept
+    if args.widths:
+        kept = [p for p in plans if any(f"-d{w}-" in p.run_name_core for w in args.widths)]
+        logger.info("--widths %s: keeping %d of %d cells", args.widths, len(kept), len(plans))
         plans = kept
     if args.only:
         # Targeted relaunch. Without this the coordinator re-dispatches EVERY incomplete cell,

@@ -1,0 +1,3 @@
+run_name,region,output_path
+curation-gc_cascade_c075_10k_mix_mmlu_humanities_clp_r100k20_lambda0p05-expFM_natural-3e+19-d512-L6-B256,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_cascade_c075_10k_mix_mmlu_humanities_clp_r100k20_lambda0p05-expFM_natural-3e+19-d512-L6-B256
+curation-gc_cascade_c075_10k_mix_mmlu_social_sciences_clp_r100k20_lambda0p05-expFM_natural-3e+19-d512-L6-B256,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_cascade_c075_10k_mix_mmlu_social_sciences_clp_r100k20_lambda0p05-expFM_natural-3e+19-d512-L6-B256

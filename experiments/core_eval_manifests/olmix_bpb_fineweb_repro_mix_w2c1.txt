@@ -1,0 +1,5 @@
+run_name,region,output_path
+curation-fineweb_repro_10k_mix_olmixexact_lambda0p01-expFM_natural-1e+17-d512-L6-B8,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-fineweb_repro_10k_mix_olmixexact_lambda0p01-expFM_natural-1e+17-d512-L6-B8
+curation-fineweb_repro_10k_mix_olmixexact_lambda0p01-expFM_natural-2e+18-d512-L6-B16,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-fineweb_repro_10k_mix_olmixexact_lambda0p01-expFM_natural-2e+18-d512-L6-B16
+curation-fineweb_repro_10k_mix_olmixexact_lambda0p01-expFM_natural-3e+17-d512-L6-B8,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-fineweb_repro_10k_mix_olmixexact_lambda0p01-expFM_natural-3e+17-d512-L6-B8
+curation-fineweb_repro_10k_mix_olmixexact_lambda0p01-expFM_natural-9e+17-d512-L6-B8,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-fineweb_repro_10k_mix_olmixexact_lambda0p01-expFM_natural-9e+17-d512-L6-B8

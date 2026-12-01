@@ -1,0 +1,4 @@
+run_name,region,output_path
+curation-atlantic_cc_10k-expFM_natural-9e+19-d1536-L16-B64,us-east5,gs://marin-us-east5/checkpoints/isoflop-curation/curation-atlantic_cc_10k-expFM_natural-9e+19-d1536-L16-B64
+curation-atlantic_cc_10k-expFM_natural-2e+20-d1536-L16-B128,us-east5,gs://marin-us-east5/checkpoints/isoflop-curation/curation-atlantic_cc_10k-expFM_natural-2e+20-d1536-L16-B128
+curation-atlantic_cc_10k-expFM_natural-9e+19-d2432-L24-B32,us-east5,gs://marin-us-east5/checkpoints/isoflop-curation/curation-atlantic_cc_10k-expFM_natural-9e+19-d2432-L24-B32

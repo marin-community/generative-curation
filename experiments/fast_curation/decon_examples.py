@@ -108,9 +108,8 @@ def main() -> None:
     want = {r["doc_id"]: r for rows in picked.values() for r in rows}
 
     def fetch(name: str) -> dict:
-        return {
-            rec[d8.ID_FIELD]: rec["text"] for rec in d8._read_jsonl(f"{p['input']}/{name}") if rec[d8.ID_FIELD] in want
-        }
+        key = d8.DEFAULT_ID_FIELD
+        return {rec[key]: rec["text"] for rec in d8._read_jsonl(f"{p['input']}/{name}") if rec[key] in want}
 
     texts: dict[str, str] = {}
     with concurrent.futures.ThreadPoolExecutor(32) as ex:

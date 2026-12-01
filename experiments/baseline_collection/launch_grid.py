@@ -95,6 +95,7 @@ def _submit(
     extra: str,
     priority: str,
     region: str = COMPUTE_REGION,
+    excludes: tuple[str, ...] = (),
 ) -> tuple[str, bool]:
     """Submit one Iris job. Returns ``(name, ok)``; never raises on a failed submit.
 
@@ -124,6 +125,8 @@ def _submit(
     ]  # fmt: skip
     if tpu:
         argv += ["--tpu", tpu]
+    for pattern in excludes:
+        argv += ["--exclude", pattern]
     token = os.environ.get("HF_TOKEN")
     if token:
         argv += ["-e", "HF_TOKEN", token]
@@ -158,6 +161,7 @@ def _wave(
     priority: str,
     region: str = COMPUTE_REGION,
     submit_parallelism: int = SUBMIT_PARALLELISM,
+    excludes: tuple[str, ...] = (),
 ) -> None:
     """Submit a wave in parallel and report how much of it landed."""
     logger.info("submitting %d jobs at priority=%s region=%s ...", len(jobs), priority, region)
@@ -173,6 +177,7 @@ def _wave(
                     extra=extra,
                     priority=priority,
                     region=region,
+                    excludes=excludes,
                 ),
                 jobs,
             )
@@ -214,6 +219,10 @@ def run_label(
     region: str = COMPUTE_REGION,
     output_base: str | None = None,
     submit_parallelism: int = SUBMIT_PARALLELISM,
+    excludes: tuple[str, ...] = (),
+    input_dataset: str | None = None,
+    order: str = "ascending",
+    topic_prefill: str | None = None,
 ) -> None:
     """Fan out the labelling stage across ``tasks`` independent single-host jobs.
 
@@ -250,6 +259,11 @@ def run_label(
             command += ["--quality-model", quality_model]
         if output_base:
             command += ["--output-base", output_base]
+        if input_dataset:
+            command += ["--input-dataset", input_dataset]
+        command += ["--order", order]
+        if topic_prefill:
+            command += ["--topic-prefill", topic_prefill]
         jobs.append((f"grid-{dataset.replace('_', '-')}{suffix}-{idx:03d}", command))
     if on_cpu:
         _wave(
@@ -261,6 +275,7 @@ def run_label(
             priority=priority,
             region=region,
             submit_parallelism=submit_parallelism,
+            excludes=excludes,
         )
         return
     _wave(
@@ -272,6 +287,7 @@ def run_label(
         priority=priority,
         region=region,
         submit_parallelism=submit_parallelism,
+        excludes=excludes,
     )
 
 
@@ -290,6 +306,14 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", force=True)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["mirror", "label", "status"])
+    parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        help="Regex of workspace paths to drop from each job's bundle (passed to `iris job run --exclude`; "
+        "repeatable). The checkout has outgrown Iris's 25 MB bundle cap, so label waves need to shed "
+        "large data files they never read.",
+    )
     parser.add_argument("--dataset", choices=list(GRID_CORPORA))
     parser.add_argument("--stages", default="topic")
     parser.add_argument("--tasks", type=int, default=24)
@@ -301,7 +325,19 @@ def main() -> None:
         "at the default every submit can time out together and the wave lands 0 jobs.",
     )
     parser.add_argument("--source", choices=["native", "mirror"], default="mirror")
+    parser.add_argument(
+        "--input-dataset",
+        choices=list(GRID_CORPORA),
+        default=None,
+        help="Label --dataset's outputs from this corpus's shards (same file names), e.g. a copy in --region.",
+    )
+    parser.add_argument("--order", choices=["ascending", "descending"], default="ascending")
     parser.add_argument("--quality-model", default=None)
+    parser.add_argument(
+        "--topic-prefill",
+        default=None,
+        help="grid_topic_reuse prefill tree; the topic model then runs only on docs it cannot label.",
+    )
     parser.add_argument(
         "--tpu",
         default=LABEL_TPU,
@@ -363,6 +399,10 @@ def main() -> None:
         region=args.region,
         output_base=args.output_base,
         submit_parallelism=args.submit_parallelism,
+        excludes=tuple(args.exclude),
+        input_dataset=args.input_dataset,
+        order=args.order,
+        topic_prefill=args.topic_prefill,
     )
 
 

@@ -36,8 +36,10 @@ import tempfile
 from dataclasses import dataclass
 
 import fsspec
-from fray import ResourceConfig
-from zephyr import Dataset, ZephyrContext, zephyr_worker_ctx
+from fray.types import ResourceConfig
+from zephyr.context import ZephyrContext
+from zephyr.dataset import Dataset
+from zephyr.worker_context import zephyr_worker_ctx
 
 logger = logging.getLogger(__name__)
 

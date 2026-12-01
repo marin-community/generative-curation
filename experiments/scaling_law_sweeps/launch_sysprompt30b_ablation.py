@@ -72,7 +72,7 @@ from experiments.scaling_law_sweeps.launch_curation_sweep import PRIORITY_BAND_M
 logger = logging.getLogger(__name__)
 
 EXPERIMENT_TAG = "expFM_natural"  # natural epoching -> no Levanter slicing
-ARMS = ("A", "B", "C", "D", "AM", "E")
+ARMS = ("A", "B", "C", "D", "AM", "E", "SB", "BS", "BSB")
 ARM_DESC = {
     "A": "sysprompt [S][D]",
     "B": "token-matched baseline",
@@ -80,6 +80,9 @@ ARM_DESC = {
     "D": "mix50: [S][D] on a doc_id-keyed half, [D] on the rest",
     "AM": "sysprompt [S][D], loss masked on the [S] prefix",
     "E": "cooldown: [S][D] on the first 80% of docs, then [D] on the last 20%",
+    "SB": "curriculum: D's prompted half first, then its bare half",
+    "BS": "curriculum: D's bare half first, then its prompted half",
+    "BSB": "curriculum: a quarter bare, D's prompted half, a quarter bare",
 }
 # Cache lives only in us-central1, and v5p-16 is available in us-central1-a.
 PIN_REGION = "us-central1"
@@ -229,6 +232,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "pass --budget for the processed-token horizon (N x the one-epoch cell) so the optimizer is re-derived.",
     )
     p.add_argument("--seed", type=int, default=0, help="Training seed; non-zero seeds are appended to the run suffix.")
+    p.add_argument(
+        "--run-suffix",
+        default="",
+        help="Extra run-name suffix, e.g. to rerun a finished arm without resuming its checkpoints.",
+    )
     p.add_argument("--dry-run", action="store_true", help="Print the plans, do not submit.")
     p.add_argument(
         "--no-keep-alive",
@@ -258,7 +266,11 @@ def main(argv: list[str] | None = None) -> None:
             point=point or SweepPoint(),
             epochs=args.epochs,
         )
-        suffix_parts = ([point.suffix] if point else []) + ([f"s{args.seed}"] if args.seed else [])
+        suffix_parts = (
+            ([point.suffix] if point else [])
+            + ([f"s{args.seed}"] if args.seed else [])
+            + ([args.run_suffix] if args.run_suffix else [])
+        )
         suffix = "-".join(suffix_parts)
         for arm, plan in zip(arms, plans, strict=True):
             runs.append((arm, suffix, plan))
@@ -322,8 +334,8 @@ def main(argv: list[str] | None = None) -> None:
             wandb_mode=args.wandb_mode,
             run_suffix=suffix,
             seed=args.seed,
-            # Suffixed sweep points and seed replicates must not overwrite the base run's summary.
-            canonical_summary=not (args.sweep or args.seed),
+            # Suffixed sweep points, seed replicates and reruns must not overwrite the base run's summary.
+            canonical_summary=not (args.sweep or args.seed or args.run_suffix),
             # Slice-portable compile cache: a preempted run warm-hits on a new
             # slice (~7 min) instead of a full cold recompile.
             extra_env={"LEVANTER_PORTABLE_TPU_CACHE": "1"},

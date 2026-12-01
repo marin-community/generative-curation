@@ -33,7 +33,8 @@ logger = logging.getLogger(__name__)
 
 RESULTS_PREFIX = "gs://marin-us-central1/metadata/data_curation_10k_natural_results/"
 BPB_SUBPATH = "metadata/olmo_bpb_results"
-BUCKETS = ("marin-us-east5", "marin-us-central1", "marin-us-east1", "marin-us-central2")
+# Every bucket an eval wave has written results to; europe-west4 holds the EU pilot/top-up results.
+BUCKETS = ("marin-us-east5", "marin-us-central1", "marin-us-east1", "marin-us-central2", "marin-eu-west4")
 
 
 def _fs():

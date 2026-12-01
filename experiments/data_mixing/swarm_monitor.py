@@ -24,15 +24,46 @@ import re
 import subprocess
 import time
 
-CORPORA = ("dclm_10k", "high_quality_10k", "resiliparse_10k", "lpv11_fastpipe_v1_10k", "lpv11_fastpipe_v2_10k")
+CORPORA = (
+    "dclm_10k",
+    "high_quality_10k",
+    "resiliparse_10k",
+    "lpv11_fastpipe_v1_10k",
+    "lpv11_fastpipe_v2_10k",
+    "atlantic_cc_10k",
+    "dclm_repro_10k",
+    "fineweb_repro_10k",
+    "fineweb_edu_repro_10k",
+    "nemotron_repro_org_10k",
+    "nemotron_repro_full_10k",
+    "gc_cascade_c075_10k",
+    "gc_llm_c075_10k",
+    "resiliparse_c075_10k",
+)
 SHORT = {
     "dclm_10k": "dclm",
     "high_quality_10k": "hq",
     "resiliparse_10k": "resil",
     "lpv11_fastpipe_v1_10k": "lpv11",
     "lpv11_fastpipe_v2_10k": "lpv11v2",
+    "atlantic_cc_10k": "atlcc",
+    "dclm_repro_10k": "dclmrepro",
+    "fineweb_repro_10k": "fwrepro",
+    "fineweb_edu_repro_10k": "fwedurepro",
+    "nemotron_repro_org_10k": "nemorepro",
+    "nemotron_repro_full_10k": "nemofull",
+    "gc_cascade_c075_10k": "gcc075",
+    "gc_llm_c075_10k": "gcl075",
+    "resiliparse_c075_10k": "rslpc075",
 }
-BUCKETS = ("marin-us-east5", "marin-us-central1", "marin-eu-west4", "marin-us-west4", "marin-us-east1")
+BUCKETS = (
+    "marin-us-east5",
+    "marin-us-central1",
+    "marin-eu-west4",
+    "marin-us-west4",
+    "marin-us-east1",
+    "marin-us-central2",
+)
 SWARM_TOTAL = 363
 
 

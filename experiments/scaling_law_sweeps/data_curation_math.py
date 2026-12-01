@@ -425,34 +425,53 @@ class EpochedCurationMethod(CurationMethod):
 
 
 @dataclass(frozen=True)
+class CacheStage:
+    """One later stage of a ``StagedCurationMethod``: a cache and its token count."""
+
+    rel_path: str
+    tokens: int
+
+
+@dataclass(frozen=True)
 class StagedCurationMethod(CurationMethod):
-    """Two caches trained back to back: the parent's ``tokenized_rel_path`` first, then
-    ``tail_rel_path`` for the rest of the run (a data cooldown).
+    """Caches trained back to back, each consumed once: the parent's ``tokenized_rel_path``
+    (``head_tokens``) first, then every ``later_stages`` cache in order. One later stage is
+    a data cooldown; more give curricula such as bare -> prompted -> bare.
 
     Levanter's mixture schedule is keyed on training steps and every stage must start on
-    a mixture-block boundary, so the switch step is ``head_tokens / (batch * seq_len)``
-    rounded DOWN to a multiple of ``MIXTURE_BLOCK_SIZE / batch``. Use ``train_steps_for``
-    for the run length so neither cache is repeated or truncated by more than a block.
-    Each component is shuffled on its own, so the switch is exact at block granularity.
+    a mixture-block boundary, so each stage before the last runs
+    ``tokens / (batch * seq_len)`` steps rounded DOWN to a multiple of
+    ``MIXTURE_BLOCK_SIZE / batch``. Use ``train_steps_for`` for the run length so no cache
+    is repeated or truncated by more than a block. Each component is shuffled on its own,
+    so every switch is exact at block granularity. As in any single-cache run, the run's
+    final partial block draws random slots of a whole block, so up to one block of the
+    last stage can repeat.
     """
 
-    tail_rel_path: str = ""
     head_tokens: int = 0
-    tail_tokens: int = 0
+    later_stages: tuple[CacheStage, ...] = ()
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        if not self.tail_rel_path or self.head_tokens <= 0 or self.tail_tokens <= 0:
-            raise ValueError(f"{self.name}: StagedCurationMethod needs tail_rel_path, head_tokens and tail_tokens")
-        if self.tail_rel_path.startswith(("gs://", "mirror://", "http://", "https://", "/")):
-            raise ValueError(f"tail_rel_path must be a bare relative path, got {self.tail_rel_path!r}")
+        if self.head_tokens <= 0 or not self.later_stages:
+            raise ValueError(f"{self.name}: StagedCurationMethod needs head_tokens and at least one later stage")
+        for stage in self.later_stages:
+            if stage.tokens <= 0:
+                raise ValueError(f"{self.name}: stage {stage.rel_path!r} needs a positive token count")
+            if stage.rel_path.startswith(("gs://", "mirror://", "http://", "https://", "/")):
+                raise ValueError(f"stage rel_path must be a bare relative path, got {stage.rel_path!r}")
 
-    def switch_step(self, batch_size: int, seq_len: int) -> int:
-        return block_aligned_steps(self.head_tokens, batch_size, seq_len)
+    def stage_start_steps(self, batch_size: int, seq_len: int) -> list[int]:
+        """Training step at which each stage (head first) begins."""
+        starts = [0]
+        for tokens in (self.head_tokens, *(s.tokens for s in self.later_stages[:-1])):
+            starts.append(starts[-1] + block_aligned_steps(tokens, batch_size, seq_len))
+        return starts
 
     def train_steps_for(self, batch_size: int, seq_len: int) -> int:
-        """Steps that consume the head once (to the block boundary) and the tail once."""
-        return self.switch_step(batch_size, seq_len) + self.tail_tokens // (batch_size * seq_len)
+        """Steps that consume every stage once (each non-final stage to its block boundary)."""
+        last = self.later_stages[-1].tokens // (batch_size * seq_len)
+        return self.stage_start_steps(batch_size, seq_len)[-1] + last
 
     def as_lm_mixture_config(
         self,
@@ -466,27 +485,29 @@ class StagedCurationMethod(CurationMethod):
         from experiments.scaling_law_sweeps.region_tracker import REGION_TO_BUCKET  # noqa: PLC0415
 
         if batch_size is None:
-            raise ValueError(f"{self.name}: a staged method needs batch_size to place the switch step")
+            raise ValueError(f"{self.name}: a staged method needs batch_size to place the switch steps")
         base = super().as_lm_mixture_config(region, with_uncheatable_eval, with_paloma, with_lima, batch_size)
-        tail_cache = f"{REGION_TO_BUCKET[region]}/{self.tail_rel_path.rstrip('/')}/"
-        tail_key = f"{self.name}__tail"
-        tail_component = DatasetComponent(
-            source=UrlDatasetSourceConfig(
-                cache_dir=tail_cache,
-                train_urls=[],
-                validation_urls=[],
+        components = dict(base.components)
+        stage_keys = [self.name]
+        for k, stage in enumerate(self.later_stages, start=1):
+            cache = f"{REGION_TO_BUCKET[region]}/{stage.rel_path.rstrip('/')}/"
+            key = f"{self.name}__stage{k}"
+            components[key] = DatasetComponent(
+                source=UrlDatasetSourceConfig(
+                    cache_dir=cache,
+                    train_urls=[],
+                    validation_urls=[],
+                    format=TextLmDatasetFormat(),
+                    tags=[key],
+                ),
+                cache_dir=cache,
                 format=TextLmDatasetFormat(),
-                tags=[tail_key],
-            ),
-            cache_dir=tail_cache,
-            format=TextLmDatasetFormat(),
-            tags=[tail_key],
-        )
-        components = {**base.components, tail_key: tail_component}
+                tags=[key],
+            )
+            stage_keys.append(key)
         zeros = {k: 0.0 for k in components}
-        stage_head = {**zeros, self.name: 1.0}
-        stage_tail = {**zeros, tail_key: 1.0}
-        schedule = [(0, stage_head), (self.switch_step(batch_size, seq_len), stage_tail)]
+        starts = self.stage_start_steps(batch_size, seq_len)
+        schedule = [(start, {**zeros, key: 1.0}) for start, key in zip(starts, stage_keys, strict=True)]
         return replace(base, components=components, train_weights=schedule, mixture_block_size=MIXTURE_BLOCK_SIZE)
 
 

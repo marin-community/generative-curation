@@ -75,20 +75,22 @@ MARKER_AREA = 1100
 STAR_AREA = 2600  # a star of equal area reads smaller than a disc; oversize it
 FIGURE_RCPARAMS = {"axes.labelsize": 28, "xtick.labelsize": 24, "ytick.labelsize": 24}
 OURS_TAG = "(Ours)"
-# Released full-corpus token counts shown after the label (DCLM-baseline 4T, Nemotron-CC
-# 6.3T, FineWeb 15T, FineWeb-Edu 1.3T).
+# Measured full-corpus token counts shown after the label: released baselines (DCLM-baseline
+# 4T, Nemotron-CC 6.3T, FineWeb 15T, FineWeb-Edu 1.3T) and GC Cascade, whose full
+# 8,582,115-WARC Atlantic-CC run tokenized to 17.15T llama3 tokens after c075 dedup (2026-10-19).
 RELEASED_TOKENS: dict[str, float] = {
     "dclm_10k_mix_olmixexact_lambda0p01": 4.0e12,
     "nemotron_full_10k_mix_olmixexact_lambda0p01": 6.3e12,
     "fineweb_cc_10k_mix_olmixexact_lambda0p01": 15e12,
     "fineweb_edu_10k_mix_olmixexact_lambda0p01": 1.3e12,
+    "lpv11_fastpipe_v2_10k_mix_olmixexact_lambda0p01": 17e12,
 }
-# Unreleased arms: full-Common-Crawl projections, shown with a tilde. These extrapolate the
-# 10,364-WARC yield with the measured dedup-survival decay, not a linear scale-up.
+# Arms never run at full scale: full-Common-Crawl projections, shown with a tilde. Each is the
+# arm's 10,364-WARC c075 yield scaled by GC Cascade's measured growth from 10k to 8.58M WARCs;
+# see experiments/fast_curation/project_extractor_tokens.py.
 PROJECTED_TOKENS: dict[str, float] = {
-    "lpv11_10k_mix_olmixexact_lambda0p01": 25e12,
-    "lpv11_fastpipe_v2_10k_mix_olmixexact_lambda0p01": 20e12,
-    "resiliparse_10k_mix_olmixexact_lambda0p01": 75e12,
+    "lpv11_10k_mix_olmixexact_lambda0p01": 21e12,
+    "resiliparse_10k_mix_olmixexact_lambda0p01": 65e12,
 }
 
 
@@ -190,6 +192,11 @@ class Variant:
     stars: bool = False
     # Replaces METRIC_YLABEL, e.g. a two-line label naming a single-size cut.
     ylabel: str | None = None
+    xlabel: str = "More Data (tokens from DCLM-400M-1x pool) \u2192"
+    # Fraction of the data range padded above and below (matplotlib's default is 0.05).
+    ymargin: float = 0.05
+    # Multiplies every font size, the marker areas, and the label gap (slides want ~1.7).
+    font_scale: float = 1.0
 
 
 _GC = "lpv11_10k_mix_olmixexact_lambda0p01"
@@ -201,11 +208,25 @@ PAPER_RELABEL = {
     "dclm_10k_mix_olmixexact_lambda0p01": "DCLM",
 }
 LINEAR_XMAX = 4e11
+BIG_FONT_SCALE = 1.7
 PAPER_VARIANTS = (
     Variant("olmix51_bpb", "_6arm", label_above=frozenset({_RESILIPARSE})),
     Variant("uncheatable_macro_bpb", "_6arm", label_above=frozenset({_RESILIPARSE})),
     Variant("uncheatable_macro_loss", "_6arm", label_above=frozenset({_RESILIPARSE})),
     Variant("uncheatable_macro_loss", "_6arm", linear_x=True, xmax=LINEAR_XMAX, label_above=frozenset({_RESILIPARSE})),
+    Variant(
+        "uncheatable_macro_loss",
+        "_6arm_bigfont",
+        linear_x=True,
+        xmax=LINEAR_XMAX,
+        label_above=frozenset({_RESILIPARSE}),
+        font_scale=BIG_FONT_SCALE,
+        # One-line axis titles run past the axes at this size; the bottom label needs headroom.
+        ylabel="\u2190 Higher Quality\n(Min Val Loss)",
+        xlabel="More Data \u2192\n(tokens from DCLM-400M-1x pool)",
+        ymargin=0.12,
+        label_dy={"dclm_10k_mix_olmixexact_lambda0p01": 12.0},
+    ),
     Variant("uncheatable_macro_loss", "_5arm_noresili", methods=_FIVE_ARMS),
     Variant("uncheatable_macro_loss", "_5arm_noresili", methods=_FIVE_ARMS, linear_x=True, xmax=LINEAR_XMAX),
 )
@@ -224,7 +245,8 @@ def render(v: Variant, points: list[dict], dims: set[int], relabel: dict[str, st
     logger.info("pareto frontier: %s", ", ".join(display[m][0].replace("\n", " ") for m in frontier))
 
     plt.rcParams.update(PAPER_RCPARAMS)
-    plt.rcParams.update(FIGURE_RCPARAMS)
+    plt.rcParams.update({key: size * v.font_scale for key, size in FIGURE_RCPARAMS.items()})
+    gap = LABEL_GAP_POINTS * v.font_scale
     fig, ax = plt.subplots(figsize=(13, 10))
     for method, (label, color) in display.items():
         if method not in best:
@@ -238,12 +260,13 @@ def render(v: Variant, points: list[dict], dims: set[int], relabel: dict[str, st
             [y],
             color=color,
             marker="*" if on_frontier else "o",
-            s=STAR_AREA if on_frontier else MARKER_AREA,
+            s=(STAR_AREA if on_frontier else MARKER_AREA) * v.font_scale,
             edgecolors="white",
             linewidths=1.2,
             zorder=4,
         )
 
+    ax.margins(y=v.ymargin)
     xs = [METHODS[m].d_obs_tokens for m in display]
     if v.linear_x:
         ax.set_xlim(0, v.xmax or max(xs) * 1.32)
@@ -266,10 +289,10 @@ def render(v: Variant, points: list[dict], dims: set[int], relabel: dict[str, st
         if method in v.label_above:
             # A long label centred over a far-right point overhangs the axes; hang it to the left.
             above_ha = "right" if fraction > ABOVE_LABEL_RIGHT_ALIGN_FRACTION else "center"
-            above_dx = LABEL_GAP_POINTS if above_ha == "right" else 0
-            xytext, ha, va = (above_dx, LABEL_GAP_POINTS + dy), above_ha, "bottom"
+            above_dx = gap if above_ha == "right" else 0
+            xytext, ha, va = (above_dx, gap + dy), above_ha, "bottom"
         else:
-            xytext = (-LABEL_GAP_POINTS if put_left else LABEL_GAP_POINTS, dy)
+            xytext = (-gap if put_left else gap, dy)
             ha, va = ("right" if put_left else "left"), "center"
         ax.annotate(
             _full_corpus_label(method, label),
@@ -278,13 +301,13 @@ def render(v: Variant, points: list[dict], dims: set[int], relabel: dict[str, st
             textcoords="offset points",
             ha=ha,
             va=va,
-            fontsize=POINT_LABEL_FONTSIZE,
+            fontsize=POINT_LABEL_FONTSIZE * v.font_scale,
             fontweight="bold" if OURS_TAG in label else "normal",
             color="#222222",
             zorder=5,
         )
     ax.grid(True, which="major", linewidth=1.1, alpha=0.65)
-    ax.set_xlabel("More Data (tokens from DCLM-400M-1x pool) \u2192")
+    ax.set_xlabel(v.xlabel)
     ax.set_ylabel(v.ylabel or METRIC_YLABEL[v.metric])
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)

@@ -42,13 +42,13 @@ CACHE_PATH = "gs://marin-us-east5/tokenized/lpv11_fastpipe_v1_decon_10364warcs-a
 def main() -> None:
     configure_logging()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--input-glob", default=DECON_GLOB)
+    ap.add_argument("--input-glob", nargs="+", default=[DECON_GLOB], help="one or more input globs, tokenized together")
     ap.add_argument("--cache-path", default=CACHE_PATH)
     ap.add_argument("--tokenizer", default=LLAMA3_TOKENIZER)
     args = ap.parse_args()
 
     config = TokenizeConfig(
-        train_paths=[args.input_glob],
+        train_paths=args.input_glob,
         validation_paths=[],
         cache_path=args.cache_path,
         tokenizer=args.tokenizer,

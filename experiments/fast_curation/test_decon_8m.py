@@ -1,10 +1,29 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import gzip
 import itertools
+import json
 import random
 
-from experiments.fast_curation.decon_8m import MARK_NGRAM, Scoring, drop_set_source, eval_name, removal_matches
+import dupekit
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from experiments.fast_curation.decon_8m import (
+    MARK_EVAL_SET,
+    MARK_NGRAM,
+    ROW_INDEX_ID,
+    EvalSet,
+    Scoring,
+    _bloom_path,
+    _filter_shard,
+    _filter_totals,
+    _mark_shard,
+    drop_set_source,
+    eval_name,
+    removal_matches,
+)
 from experiments.fast_curation.decon_v4 import _bloom_hash, _document_overlap_and_matches, _extract_features
 
 LEAK = (
@@ -100,3 +119,58 @@ def test_drops_as_misses_removals_are_mark_candidates():
             drop = frozenset(rng.sample(sorted(full), len(full) // 2))
             if removal_matches(doc, full, drop, Scoring.DROPS_AS_MISSES):
                 assert _document_overlap_and_matches(doc, full, MARK_NGRAM)[1], doc
+
+
+def test_filter_totals_of_a_reapplied_tree_come_from_its_survival_counts(tmp_path):
+    # reapply_verified_dedup trees have no stats/rdedup_stats.json; GC-LLM's filter summary raised on it.
+    pool = tmp_path / "pool"
+    (pool / "survival_c075").mkdir(parents=True)
+    (pool / "survival_c075" / "survival.json").write_text(
+        json.dumps({"docs": 10, "chars": 1000, "c075_removed_docs": 3, "c075_removed_chars": 400})
+    )
+    parts = pool / "decon_v4" / "filter-full-val" / "removed_parts"
+    parts.mkdir(parents=True)
+    pq.write_table(pa.table({"chars": [50, 25]}), parts / "data-00000.parquet")
+
+    totals = _filter_totals(str(pool), EvalSet.FULL_VAL, n_files=1)
+
+    assert totals["decon/docs_in"] == 7 and totals["decon/docs_kept"] == 5
+    assert totals["decon/chars_kept"] == 600 - 75
+
+
+def test_filter_totals_of_a_pool_without_dedup_counts_come_from_pool_totals(tmp_path):
+    # The Resiliparse baseline's dedup driver records no document counts.
+    pool = tmp_path / "pool"
+    (pool / "decon_v4").mkdir(parents=True)
+    (pool / "decon_v4" / "pool_totals.json").write_text(json.dumps({"files": 1, "docs": 9, "chars": 900}))
+    parts = pool / "decon_v4" / "filter-full-val" / "removed_parts"
+    parts.mkdir(parents=True)
+    pq.write_table(pa.table({"chars": [40]}), parts / "data-00000.parquet")
+
+    totals = _filter_totals(str(pool), EvalSet.FULL_VAL, n_files=1)
+
+    assert totals["decon/docs_kept"] == 8 and totals["decon/chars_kept"] == 860
+
+
+def test_row_index_ids_remove_only_the_leaked_doc_among_id_less_docs_sharing_a_url(tmp_path):
+    pool = tmp_path / "pool"
+    bf = dupekit.Bloom(1_000, 1e-6)
+    for h in _bloom(LEAK):
+        bf.add(h)
+    bloom = tmp_path / _bloom_path("pool", MARK_EVAL_SET)
+    bloom.parent.mkdir(parents=True)
+    bloom.write_bytes(bf.save_bytes())
+    docs = [{"text": FILLER, "url": "u"}, {"text": f"Homework help\n\n{LEAK}", "url": "u"}, {"text": MCQ, "url": "u"}]
+    data = pool / "deduped_c075" / "data-00000.jsonl.gz"
+    data.parent.mkdir(parents=True)
+    with gzip.open(data, "wt", encoding="utf-8") as fh:
+        fh.writelines(json.dumps(d) + "\n" for d in docs)
+
+    list(_mark_shard(str(pool), str(pool), ROW_INDEX_ID)(iter([str(data)]), None))
+    list(_filter_shard(str(pool), str(pool), ROW_INDEX_ID, MARK_EVAL_SET, frozenset(), "")(iter([str(data)]), None))
+
+    out = pool / f"deduped_c075_decon-{MARK_EVAL_SET}" / data.name
+    with gzip.open(out, "rt", encoding="utf-8") as fh:
+        assert [json.loads(line)["text"] for line in fh] == [FILLER, MCQ]
+    removed = pq.read_table(pool / "decon_v4" / f"filter-{MARK_EVAL_SET}" / "removed_parts" / "data-00000.parquet")
+    assert removed.column("doc_id").to_pylist() == ["1"]

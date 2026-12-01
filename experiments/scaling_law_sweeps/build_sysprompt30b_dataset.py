@@ -33,6 +33,10 @@ Two phases, so adding a scale never re-scans the corpus twice:
              the shards that scale actually needs (no wasted storage, and no
              reliance on globs to express "the first K shards").
 
+``schedule-split`` (optional, after ``emit``) splits a scale's ab shards into arm
+D's halves, ``build/{tag}/schedule/{P,U1,U2}-*.jsonl.gz``, for curriculum arms that
+train D's exact documents in a fixed order (see ``schedule_split``).
+
 Layout per scale — ``default_tokenize`` takes a single glob, and duplicating tens
 of GB of document text to give B its own copy would be wasteful::
 
@@ -113,6 +117,29 @@ def mix_conditioned(doc_id: str) -> bool:
     """Deterministic per-document coin flip for arm D. True -> [S] prepended."""
     h = hashlib.sha1(f"{MIX_SALT}:{doc_id}".encode()).hexdigest()
     return int(h[:8], 16) % MIX_MODULUS == 0
+
+
+# Schedule (curriculum) arms: arm D's two halves as separate sources, so a staged
+# run trains on exactly D's documents with exactly D's prompts and only the ORDER
+# differs. P = D's prompted half ([S][D]); the bare half is cut into U1/U2 by a
+# second, independent doc_id hash so a three-phase run (bare, prompted, bare) can
+# put half of it on each side of P.
+SCHEDULE_SALT = "sysprompt30b-sched-v1"
+SCHEDULE_SPLITS = ("P", "U1", "U2")
+
+
+def schedule_split(rec: dict) -> tuple[str, str]:
+    """(split, text to tokenize) for one ``ab`` record."""
+    if rec["mix_conditioned"]:
+        split, text = "P", rec["conditioned_text"]
+    else:
+        h = hashlib.sha1(f"{SCHEDULE_SALT}:{rec['doc_id']}".encode()).hexdigest()
+        split, text = ("U1" if int(h[:8], 16) % 2 == 0 else "U2"), rec["text"]
+    # D tokenizes mixed_text; a mismatch here would mean the staged arms no longer
+    # see D's exact token stream.
+    if text != rec["mixed_text"]:
+        raise ValueError(f"doc {rec['doc_id']}: schedule text does not match mixed_text")
+    return split, text
 
 
 def _fs():
@@ -490,6 +517,70 @@ def cmd_emit(a) -> None:
     )
 
 
+# ---------------------------------------------------------------- schedule split
+
+
+def split_ab_rows(lines: list[str]) -> dict[str, list[str]]:
+    """Bucket one ab shard's JSONL rows into the schedule splits as ``{doc_id, text}`` rows."""
+    out: dict[str, list[str]] = {s: [] for s in SCHEDULE_SPLITS}
+    for line in lines:
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        split, text = schedule_split(rec)
+        out[split].append(json.dumps({"doc_id": rec["doc_id"], "text": text}))
+    return out
+
+
+def split_shard(args: tuple[str, str]) -> dict[str, int]:
+    """Split ``ab-{block}.jsonl.gz`` into ``{P,U1,U2}-{block}.jsonl.gz`` under out_dir."""
+    in_path, out_dir = args
+    fs = _fs()
+    block = re.search(r"ab-(\d+)\.jsonl\.gz$", in_path).group(1)
+    with fs.open(in_path, "rb") as f:
+        lines = gzip.decompress(f.read()).decode().splitlines()
+    buckets = split_ab_rows(lines)
+    fs.makedirs(out_dir, exist_ok=True)
+    for split, rows in buckets.items():
+        if not rows:
+            continue
+        with fs.open(f"{out_dir}/{split}-{block}.jsonl.gz", "wb") as f:
+            f.write(gzip.compress(("\n".join(rows) + "\n").encode()))
+    return {split: len(rows) for split, rows in buckets.items()}
+
+
+def cmd_schedule_split(a) -> None:
+    fs = _fs()
+    train_dir = f"{BUILD}/{a.tag}/train"
+    out_dir = f"{BUILD}/{a.tag}/schedule"
+    with fs.open(f"{BUILD}/{a.tag}/manifest.json", "r") as f:
+        manifest = json.load(f)
+    shards = sorted(f"gs://{p}" for p in fs.ls(train_dir, detail=False) if re.search(r"/ab-\d+\.jsonl\.gz$", p))
+    if len(shards) != manifest["ab_blocks"]:
+        raise SystemExit(f"{len(shards)} ab shards under {train_dir}, manifest says {manifest['ab_blocks']}")
+    logger.info("splitting %d ab shards -> %s", len(shards), out_dir)
+    with mp.Pool(a.workers) as pool:
+        results = pool.map(split_shard, [(p, out_dir) for p in shards], chunksize=8)
+    counts = {s: sum(r[s] for r in results) for s in SCHEDULE_SPLITS}
+    if counts["P"] != manifest["emitted_mix_conditioned_docs"] or sum(counts.values()) != manifest["emitted_ab_docs"]:
+        raise SystemExit(f"split counts {counts} disagree with the emit manifest")
+    with fs.open(f"{out_dir}/manifest.json", "w") as f:
+        json.dump(
+            {
+                "tag": a.tag,
+                "docs": counts,
+                "rule": (
+                    f"P = mix_conditioned docs (conditioned_text); rest -> U1 if "
+                    f"sha1('{SCHEDULE_SALT}:' + doc_id)[:8] even else U2 (text)"
+                ),
+                "globs": {s: f"{out_dir}/{s}-*.jsonl.gz  (text_key=text)" for s in SCHEDULE_SPLITS},
+            },
+            f,
+            indent=2,
+        )
+    logger.info("SCHEDULE SPLIT COMPLETE: %s", counts)
+
+
 # ---------------------------------------------------------------- verify phase
 
 
@@ -558,6 +649,11 @@ def main() -> None:
     pe.add_argument("--index", default=INDEX_PATH)
     pe.add_argument("--dry-run", action="store_true", help="Check feasibility for this scale and exit without writing.")
     pe.set_defaults(func=cmd_emit)
+
+    ps = sub.add_parser("schedule-split", help="Split a scale's ab shards into D's halves for staged arms.")
+    ps.add_argument("--tag", required=True, help="Scale tag, e.g. 998m_4p8e19.")
+    ps.add_argument("--workers", type=int, default=6)
+    ps.set_defaults(func=cmd_schedule_split)
 
     pv = sub.add_parser("verify", help="Parse every gen block; find corrupt payloads.")
     pv.add_argument("--workers", type=int, default=24)

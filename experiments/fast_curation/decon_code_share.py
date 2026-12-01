@@ -41,7 +41,7 @@ def _file_stats(args: tuple[str, str]) -> dict:
     stats = {k: [0, 0, 0, 0] for k in ("python", "code", "all")}  # docs, removed docs, chars, removed chars
     for record in d8._read_jsonl(input_path):
         python, code = classify(record["text"])
-        gone = record[d8.ID_FIELD] in removed
+        gone = record[d8.DEFAULT_ID_FIELD] in removed
         n = len(record["text"])
         for key, hit in (("python", python), ("code", code), ("all", True)):
             if hit:

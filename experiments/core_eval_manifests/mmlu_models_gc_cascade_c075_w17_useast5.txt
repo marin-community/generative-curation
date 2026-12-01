@@ -1,0 +1,2 @@
+run_name,region,output_path
+curation-gc_cascade_c075_10k_mix_mmlu_stem_clp_r100k20_lambda0p05-expFM_natural-3e+18-d512-L6-B32,us-east5,gs://marin-us-east5/checkpoints/isoflop-curation/curation-gc_cascade_c075_10k_mix_mmlu_stem_clp_r100k20_lambda0p05-expFM_natural-3e+18-d512-L6-B32

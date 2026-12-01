@@ -8,7 +8,12 @@ Same visual language as ``plot_loss_vs_tokens_by_size`` (the paper's loss figure
 white-edged markers, a shared bottom legend, PNG + PDF output, and no title — model
 sizes and the metric are stated in the caption. Data comes from
 ``plot_olmo_bpb_by_size_10k._load_records`` (all-region olmo_bpb results joined to
-training tokens), restricted to the four ``*_mix_olmixexact_lambda0p01`` arms.
+training tokens), restricted to the ``*_mix_olmixexact_lambda0p01`` arms.
+
+With no flags it renders the paper's main-results figure
+(``olmixexact_olmix51_bpb_by_size_5arm.{png,pdf}``): the five ``PAPER_METHODS`` arms at
+157M/998M/2.9B, 5.6in tall with a 3-column legend. Flags override any of that for
+ablation variants.
 
 Usage::
 
@@ -22,15 +27,14 @@ import argparse
 import logging
 from pathlib import Path
 
-import matplotlib
+import matplotlib as mpl
 
-matplotlib.use("Agg")
+mpl.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 import numpy as np
 
 from experiments.scaling_law_sweeps.curation_plan import METHODS
-from experiments.scaling_law_sweeps.plot_core_v2_by_size_10k import OLMIXEXACT_COMPARE_METHODS
 from experiments.scaling_law_sweeps.plot_loss_vs_tokens_by_size import PAPER_RCPARAMS
 from experiments.scaling_law_sweeps.plot_olmo_bpb_by_size_10k import _load_records
 
@@ -62,6 +66,14 @@ METHOD_DISPLAY: dict[str, tuple[str, str]] = {
     # Paper pink for fineweb_cc; cyan for fineweb_edu (its paper orange is taken by nemotron here).
     "fineweb_cc_10k_mix_olmixexact_lambda0p01": ("FineWeb", "#e377c2"),
     "fineweb_edu_10k_mix_olmixexact_lambda0p01": ("FineWeb-Edu", "#17becf"),
+    # Paper rerun (#2351): faithful baseline repros on the same 10k WARCs and the GC corpora with
+    # the shipped dedup (c075). Same locked hues as the arms they replace.
+    "dclm_repro_10k_mix_olmixexact_lambda0p01": ("DCLM-baseline", "#1f77b4"),
+    "nemotron_repro_full_10k_mix_olmixexact_lambda0p01": ("Nemotron-CC", "#ff7f0e"),
+    "nemotron_repro_org_10k_mix_olmixexact_lambda0p01": ("Nemotron-CC (organic)", "#ff7f0e"),
+    "resiliparse_c075_10k_mix_olmixexact_lambda0p01": ("Resiliparse", "#9467bd"),
+    "gc_llm_c075_10k_mix_olmixexact_lambda0p01": ("GC LLM", "#74c476"),
+    "gc_cascade_c075_10k_mix_olmixexact_lambda0p01": ("GC Cascade", "#006d2c"),
 }
 
 
@@ -70,7 +82,27 @@ METHOD_DISPLAY: dict[str, tuple[str, str]] = {
 METHOD_LINEWIDTH = {
     "lpv11_10k_mix_olmixexact_lambda0p01": 4.2,
     "lpv11_fastpipe_v2_10k_mix_olmixexact_lambda0p01": 4.2,
+    "gc_llm_c075_10k_mix_olmixexact_lambda0p01": 4.2,
+    "gc_cascade_c075_10k_mix_olmixexact_lambda0p01": 4.2,
 }
+
+# Paper main-results figure (fig:main-results). Method order is legend order.
+PAPER_METHODS = (
+    "dclm_10k_mix_olmixexact_lambda0p01",
+    "nemotron_full_10k_mix_olmixexact_lambda0p01",
+    "resiliparse_10k_mix_olmixexact_lambda0p01",
+    "lpv11_10k_mix_olmixexact_lambda0p01",
+    "lpv11_fastpipe_v2_10k_mix_olmixexact_lambda0p01",
+)
+PAPER_LABELS = {
+    "lpv11_10k_mix_olmixexact_lambda0p01": "GC LLM",
+    "lpv11_fastpipe_v2_10k_mix_olmixexact_lambda0p01": "GC Cascade",
+}
+PAPER_DIMS = (512, 1536, 2432)
+PAPER_LEGEND_SIZE = 22.0
+PAPER_LEGEND_NCOL = 3
+PAPER_FIG_HEIGHT = 5.6
+PAPER_SUFFIX = "_5arm"
 
 
 def _legend_label(method: str, base_label: str) -> str:
@@ -97,18 +129,28 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--metric", default=DEFAULT_METRIC, choices=sorted(METRIC_LABEL))
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
-    parser.add_argument("--methods", nargs="+", default=None, help="Subset of METHOD_DISPLAY keys (default: all).")
-    parser.add_argument("--dims", type=int, nargs="+", default=None, help="Widths to plot (default: all present).")
-    parser.add_argument("--legend-size", type=float, default=None, help="Legend font size override.")
-    parser.add_argument("--legend-ncol", type=int, default=None, help="Legend columns (default: auto).")
-    parser.add_argument("--fig-height", type=float, default=7.0, help="Figure height in inches (panels are 7.2in wide).")
-    parser.add_argument("--suffix", default="", help="Filename suffix for filtered variants.")
+    parser.add_argument(
+        "--methods",
+        nargs="+",
+        default=list(PAPER_METHODS),
+        help="METHOD_DISPLAY keys to plot, in legend order (default: the paper's five arms).",
+    )
+    parser.add_argument(
+        "--dims", type=int, nargs="+", default=list(PAPER_DIMS), help="Widths to plot (default: the paper's three)."
+    )
+    parser.add_argument("--legend-size", type=float, default=PAPER_LEGEND_SIZE, help="Legend font size.")
+    parser.add_argument("--legend-ncol", type=int, default=PAPER_LEGEND_NCOL, help="Legend columns.")
+    parser.add_argument(
+        "--fig-height", type=float, default=PAPER_FIG_HEIGHT, help="Figure height in inches (panels are 7.2in wide)."
+    )
+    parser.add_argument("--suffix", default=PAPER_SUFFIX, help="Filename suffix; set one per variant.")
     parser.add_argument(
         "--relabel",
         nargs="+",
         default=[],
         metavar="METHOD=LABEL",
-        help="Override legend labels, e.g. lpv11_fastpipe_v1_10k_mix_olmixexact_lambda0p01='Generative Curation (ours)'.",
+        help="Override legend labels on top of PAPER_LABELS, "
+        "e.g. lpv11_fastpipe_v1_10k_mix_olmixexact_lambda0p01='Generative Curation (ours)'.",
     )
     parser.add_argument(
         "--recolor",
@@ -141,13 +183,13 @@ def main(argv: list[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
 
-    records = [r for r in _load_records(OLMIXEXACT_COMPARE_METHODS) if args.metric in r.bpb]
+    records = [r for r in _load_records(set(args.methods)) if args.metric in r.bpb]
     if not records:
         raise SystemExit("No bpb records loaded.")
 
     plt.rcParams.update(PAPER_RCPARAMS)
     display = METHOD_DISPLAY
-    overrides = dict(kv.split("=", 1) for kv in args.relabel)
+    overrides = {**PAPER_LABELS, **dict(kv.split("=", 1) for kv in args.relabel)}
     color_overrides = dict(kv.split("=", 1) for kv in args.recolor)
     style_overrides = dict(kv.split("=", 1) for kv in args.linestyle)
     marker_overrides = dict(kv.split("=", 1) for kv in args.marker)
@@ -157,20 +199,17 @@ def main(argv: list[str] | None = None) -> None:
     if unknown_r:
         raise SystemExit(f"unknown --relabel/--recolor methods: {unknown_r}")
     display = {m: (overrides.get(m, lbl), color_overrides.get(m, c)) for m, (lbl, c) in display.items()}
-    if args.methods:
-        unknown = [m for m in args.methods if m not in METHOD_DISPLAY]
-        if unknown:
-            raise SystemExit(f"unknown methods: {unknown}")
-        display = {m: display[m] for m in args.methods}
-        records = [r for r in records if r.method in display]
-    dims = sorted({r.hidden_dim for r in records})
-    if args.dims:
-        dims = [d for d in dims if d in set(args.dims)]
-        records = [r for r in records if r.hidden_dim in set(dims)]
+    unknown = [m for m in args.methods if m not in METHOD_DISPLAY]
+    if unknown:
+        raise SystemExit(f"unknown methods: {unknown}")
+    display = {m: display[m] for m in args.methods}
+    records = [r for r in records if r.method in display]
+    dims = sorted({r.hidden_dim for r in records} & set(args.dims))
+    records = [r for r in records if r.hidden_dim in set(dims)]
     fig, axes = plt.subplots(1, len(dims), figsize=(7.2 * len(dims), args.fig_height), sharey=True, squeeze=False)
     axes = axes[0]
 
-    for ax, dim in zip(axes, dims):
+    for ax, dim in zip(axes, dims, strict=True):
         params = next(r.total_params for r in records if r.hidden_dim == dim)
         for method, (label, color) in display.items():
             pts = sorted((r.tokens, r.bpb[args.metric]) for r in records if r.method == method and r.hidden_dim == dim)
@@ -220,17 +259,17 @@ def main(argv: list[str] | None = None) -> None:
 
     handles, labels = axes[0].get_legend_handles_labels()
     for ax in axes[1:]:
-        for h, ll in zip(*ax.get_legend_handles_labels()):
+        for h, ll in zip(*ax.get_legend_handles_labels(), strict=True):
             if ll not in labels:
                 handles.append(h)
                 labels.append(ll)
-    ncol = args.legend_ncol or (len(labels) if args.legend_size is None else max(1, min(len(labels), 2)))
     fig.legend(
         handles,
         labels,
         loc="lower center",
-        ncol=ncol,
-        bbox_to_anchor=(0.5, (-0.12 if args.legend_size is None else -0.22) * 7.0 / args.fig_height),
+        ncol=min(args.legend_ncol, len(labels)),
+        # Offset is a fraction of figure height; scale it so the gap stays fixed in inches.
+        bbox_to_anchor=(0.5, -0.22 * 7.0 / args.fig_height),
         fontsize=args.legend_size,
     )
 

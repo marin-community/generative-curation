@@ -1,0 +1,5 @@
+run_name,region,output_path
+curation-gc_llm_c075_10k_mix_mmlu_humanities_clp_r100k20_lambda0p05-expFM_natural-2e+18-d512-L6-B16,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_llm_c075_10k_mix_mmlu_humanities_clp_r100k20_lambda0p05-expFM_natural-2e+18-d512-L6-B16
+curation-gc_llm_c075_10k_mix_mmlu_humanities_clp_r100k20_lambda0p05-expFM_natural-3e+18-d512-L6-B32,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_llm_c075_10k_mix_mmlu_humanities_clp_r100k20_lambda0p05-expFM_natural-3e+18-d512-L6-B32
+curation-gc_llm_c075_10k_mix_mmlu_stem_clp_r100k20_lambda0p05-expFM_natural-3e+18-d512-L6-B32,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_llm_c075_10k_mix_mmlu_stem_clp_r100k20_lambda0p05-expFM_natural-3e+18-d512-L6-B32
+curation-gc_llm_c075_10k_mix_mmlu_stem_clp_r100k20_lambda0p05-expFM_natural-9e+17-d512-L6-B8,us-central1,gs://marin-us-central1/checkpoints/isoflop-curation/curation-gc_llm_c075_10k_mix_mmlu_stem_clp_r100k20_lambda0p05-expFM_natural-9e+17-d512-L6-B8

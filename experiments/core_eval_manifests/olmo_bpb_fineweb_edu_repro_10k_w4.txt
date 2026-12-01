@@ -1,0 +1,2 @@
+run_name,region,output_path
+curation-fineweb_edu_repro_10k-expFM_natural-2e+20-d1536-L16-B128,us-central2,gs://marin-us-central2/checkpoints/isoflop-curation/curation-fineweb_edu_repro_10k-expFM_natural-2e+20-d1536-L16-B128

@@ -76,23 +76,24 @@ def _expected_cells(dataset: str, basenames: list[str]) -> tuple[Counter, int]:
     return cells, total
 
 
-def _tokenized_totals(paths: list[str]) -> tuple[int, int]:
-    """``(docs, tokens)`` across the tokenized parquets the store consumed."""
+def _tokenized_totals(paths: list[str], parallelism: int) -> tuple[int, int]:
+    """``(docs, tokens)`` across the tokenized parquets the store consumed.
+
+    Each thread holds one shard's decoded ``input_ids`` (4 bytes per token), so ``parallelism`` bounds memory.
+    """
 
     def one(path: str) -> tuple[int, int]:
         with sp_open(path, "rb") as fh:
             table = pq.read_table(fh, columns=["input_ids"])
-        if table.num_rows == 0:
-            return 0, 0
-        lengths = table.column("input_ids").combine_chunks().value_lengths()
-        return table.num_rows, int(np.asarray(lengths).sum())
+        tokens = sum(int(np.asarray(chunk.value_lengths()).sum()) for chunk in table.column("input_ids").chunks)
+        return table.num_rows, tokens
 
-    with ThreadPoolExecutor(max_workers=READ_PARALLELISM) as pool:
+    with ThreadPoolExecutor(max_workers=parallelism) as pool:
         results = list(pool.map(one, paths))
     return sum(r[0] for r in results), sum(r[1] for r in results)
 
 
-def verify(dataset: str, store_path: str, tokenize_path: str) -> None:
+def verify(dataset: str, store_path: str, tokenize_path: str, token_read_parallelism: int = READ_PARALLELISM) -> None:
     """Compare a store against its inputs; raise on the first inconsistency."""
     tok_shards = fsspec_glob(f"{tokenize_path.rstrip('/')}/*.parquet")
     if not tok_shards:
@@ -121,7 +122,7 @@ def verify(dataset: str, store_path: str, tokenize_path: str) -> None:
     if store_docs != expected_docs:
         raise RuntimeError(f"store holds {store_docs} docs, attribute tables have {expected_docs}")
 
-    tok_docs, tok_tokens = _tokenized_totals(tok_shards)
+    tok_docs, tok_tokens = _tokenized_totals(tok_shards, token_read_parallelism)
     if tok_docs != expected_docs:
         raise RuntimeError(f"tokenized shards hold {tok_docs} docs, attribute tables have {expected_docs}")
     store_tokens = sum(b.total_tokens for b in artifact.buckets)
@@ -155,6 +156,13 @@ def main() -> None:
         "corpus outside the default region: --store and --tokenize-dir do NOT cover the topic and "
         "quality tables, which are resolved from this.",
     )
+    parser.add_argument(
+        "--token-read-parallelism",
+        type=int,
+        default=READ_PARALLELISM,
+        help="Tokenized shards read at once. Each holds a shard's decoded tokens in memory, so lower this for "
+        "corpora with few large shards (gc_cascade_c075_10k: ~310M tokens per shard).",
+    )
     args = parser.parse_args()
     # Must precede the store_output/tokenize_dir defaults below, and rebinds
     # grid_corpora too so stage_output_dir finds the attribute tables.
@@ -164,6 +172,7 @@ def main() -> None:
         args.dataset,
         args.store or store_output(args.dataset),
         args.tokenize_dir or tokenize_dir(args.dataset),
+        args.token_read_parallelism,
     )
 
 

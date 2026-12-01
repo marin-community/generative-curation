@@ -97,10 +97,13 @@ STRENGTH_MAX = 20.0
 # the homogeneity assert in `slice_shape` rather than a free-form variant list.
 #
 # Naming is not uniform across families and getting it wrong silently requests the wrong
-# hardware: v5p counts TensorCores (v5p-8 = 4 chips), while v6e and v5e count chips
-# directly (v6e-4 = 4 chips). All three families put 4 chips on a VM, so vm_count is
+# hardware: v4 and v5p count TensorCores (v5p-8 = 4 chips), while v6e and v5e count chips
+# directly (v6e-4 = 4 chips). All four families put 4 chips on a VM, so vm_count is
 # chips // 4.
 TPU_SLICE_SHAPES: dict[str, tuple[int, int]] = {
+    "v4-8": (4, 1),
+    "v4-16": (8, 2),
+    "v4-32": (16, 4),
     "v5p-8": (4, 1),
     "v6e-4": (4, 1),
     "v5litepod-4": (4, 1),
@@ -121,10 +124,9 @@ MAX_USEFUL_CHIPS = 32
 # Default pool: the 4-chip single-VM slices reachable in the regions holding the grid caches
 # (v5p in us-central1-a/us-east5-a, v6e in us-east5-b).
 #
-# `v4-8` was REMOVED after measurement: v4 exists only in us-central2-b, and every child is
-# hard-pinned to its data's region, so the variant could never place. The cluster also had no
-# v4-preemptible slices up at all -- just one reserved 2048-chip slice. It was pure noise in
-# the constraint.
+# `v4-8` is not in the default pool: v4 exists only in us-central2-b, and every child is
+# hard-pinned to its data's region, so for a store outside us-central2 the variant can never
+# place. A store that lives only in us-central2 (resiliparse_c075_10k) passes `--tpu-variant v4-8`.
 #
 # Larger shapes are opt-in via --tpu-variant. Going to v5p-16 does NOT change the training
 # math -- the global batch is fixed at PROXY_BATCH_SIZE and simply shards over 8 chips
@@ -384,6 +386,9 @@ def submit_child(
         priority_band=child_priority_band,
         max_retries_preemption=100,
         max_retries_failure=GANG_DEATHS_TOLERATED * vm_count,
+        # The job-level budget defaults to 0 and overrides the per-task one: without it the
+        # first hard failure (e.g. a worker's transient image-pull auth error) kills the run.
+        max_task_failures=GANG_DEATHS_TOLERATED * vm_count,
     )
     return str(job_id)
 

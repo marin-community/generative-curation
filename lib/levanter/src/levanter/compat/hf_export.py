@@ -19,7 +19,6 @@ import numpy as np
 from fsspec.asyn import get_loop
 from fsspec.asyn import sync as fsspec_sync
 from jax.experimental import multihost_utils
-from jax.sharding import PartitionSpec as P
 from rigging.filesystem.conditional_object import conditional_object
 from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.storage_path import StoragePath
@@ -202,10 +201,19 @@ class _HFShardWriter:
             return record
 
 
-def _add_host_tensor(
-    tensors: dict[str, np.ndarray], key: str, replicated: jax.Array, outputs: tuple[str, ...]
-) -> None:
-    host = np.asarray(replicated.addressable_data(0), order="C")
+def _gather_to_host_numpy(array: jax.Array) -> np.ndarray:
+    """Full array on the host, whatever its sharding.
+
+    ``jax.sharding.reshard(x, P())`` only replicates arrays whose mesh axes are in explicit
+    mode; Levanter trains on haliax's auto-mode mesh, where it silently returns the input
+    still sharded and ``addressable_data(0)`` is then one device's slice (observed: every
+    HF export of a 4-chip run had its embedding axis cut to a quarter). ``process_allgather``
+    is a collective that every rank must call; on one host it is a plain gather.
+    """
+    return np.asarray(multihost_utils.process_allgather(array, tiled=True), order="C")
+
+
+def _add_host_tensor(tensors: dict[str, np.ndarray], key: str, host: np.ndarray, outputs: tuple[str, ...]) -> None:
     if outputs == (key,):
         tensors[key] = host
     else:
@@ -256,11 +264,10 @@ def save_hf_shards(
                 run_on_export_writer(lambda: writer.reserve(reserved_bytes, reservation))
                 weights = load_shard(tuple(shapes))
                 for key in shapes:
-                    replicated = jax.sharding.reshard(weights[key], P())
-                    replicated.block_until_ready()
+                    host = _gather_to_host_numpy(weights[key])
                     outputs = tensor_names[key] if tensor_names is not None else (key,)
-                    run_on_export_writer(lambda: _add_host_tensor(tensors, key, replicated, outputs))
-                    del replicated
+                    run_on_export_writer(lambda: _add_host_tensor(tensors, key, host, outputs))
+                    del host
                 del weights
 
                 run_on_export_writer(lambda: writer.submit(filename, tensors, names, reservation))

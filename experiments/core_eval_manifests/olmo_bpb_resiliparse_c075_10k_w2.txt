@@ -1,0 +1,4 @@
+run_name,region,output_path
+curation-resiliparse_c075_10k-expFM_natural-2e+18-d512-L6-B16,us-central2,gs://marin-us-central2/checkpoints/isoflop-curation/curation-resiliparse_c075_10k-expFM_natural-2e+18-d512-L6-B16
+curation-resiliparse_c075_10k-expFM_natural-3e+18-d1536-L16-B8,us-central2,gs://marin-us-central2/checkpoints/isoflop-curation/curation-resiliparse_c075_10k-expFM_natural-3e+18-d1536-L16-B8
+curation-resiliparse_c075_10k-expFM_natural-3e+18-d512-L6-B32,us-central2,gs://marin-us-central2/checkpoints/isoflop-curation/curation-resiliparse_c075_10k-expFM_natural-3e+18-d512-L6-B32
